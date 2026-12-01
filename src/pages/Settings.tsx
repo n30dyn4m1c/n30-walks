@@ -6,6 +6,8 @@ import { Segmented, Switch, useSettings, useToast } from '../components/ui';
 import { MAP_STYLE_LIST } from '../lib/mapStyles';
 import { seedDemoData, recomputeAllActivities } from '../lib/activityBuilder';
 import { saveBlob } from '../media/share';
+import { backupFileName, backupToDrive, walkLogCsv, WALK_LOG_NAME } from '../media/walkExport';
+import { DRIVE_FOLDER_NAME, disconnectDrive, driveAvailable, driveErrorMessage, preloadDriveAuth } from '../lib/googleDrive';
 import { fmtDate } from '../lib/format';
 import { isNative } from '../tracking/providers';
 import type { Units } from '../types';
@@ -16,6 +18,10 @@ export function SettingsPage() {
   const nav = useNavigate();
   const file = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
+  const [driveBusy, setDriveBusy] = useState(false);
+  const drive = driveAvailable();
+  // Load Google sign-in only when the user reaches for the button (no request to Google otherwise).
+  const warmDrive = () => { preloadDriveAuth().catch(() => {}); };
 
   const [protection, setProtection] = useState<StorageProtection>('unknown');
   useEffect(() => { storageProtection().then(setProtection); }, []);
@@ -29,11 +35,28 @@ export function SettingsPage() {
 
   const backup = async () => {
     try {
-      const outcome = await saveBlob(new Blob([await exportBackup()], { type: 'application/json' }), `stride-backup-${new Date().toISOString().slice(0, 10)}.json`);
+      const outcome = await saveBlob(new Blob([await exportBackup()], { type: 'application/json' }), backupFileName());
       if (outcome !== 'cancelled') await updateSettings({ lastBackupAt: Date.now() });
     } catch (e) {
       toast(`Backup failed: ${(e as Error).message}`);
     }
+  };
+
+  const backupDrive = async () => {
+    setDriveBusy(true);
+    try {
+      await backupToDrive();
+      await updateSettings({ lastBackupAt: Date.now() });
+      toast(`Backed up to Google Drive › ${DRIVE_FOLDER_NAME}`);
+    } catch (e) {
+      const msg = driveErrorMessage(e);
+      if (msg) toast(msg);
+    } finally { setDriveBusy(false); }
+  };
+
+  const exportLog = async () => {
+    try { await saveBlob(new Blob([await walkLogCsv()], { type: 'text/csv' }), WALK_LOG_NAME); }
+    catch (e) { toast(`Could not save the file: ${(e as Error).message}`); }
   };
 
   return (
@@ -69,8 +92,8 @@ export function SettingsPage() {
 
         <div className="card stack">
           <h3>Your data</h3>
-          <p className="muted small" style={{ margin: 0 }}>Your walks stay on this device. No account, no cloud, no social features. A backup file is the only copy outside this device.</p>
-          <p className="faint small" style={{ margin: 0 }}>Some features use online services, which see the area you are looking at but never your walks: map tiles (OpenFreeMap, CARTO, Esri), terrain and elevation (AWS Open Data), and route planning (routing.openstreetmap.de, which receives your waypoints).</p>
+          <p className="muted small" style={{ margin: 0 }}>Your walks stay on this device. No account, no social features, no automatic sync. Copies leave this device only when you export them: a backup file, a walk record, or{drive ? ' a save to your Google Drive' : ' a file you share to Google Drive or Files'}.</p>
+          <p className="faint small" style={{ margin: 0 }}>Some features use online services, which see the area you are looking at but never your walks: map tiles (OpenFreeMap, CARTO, Esri), terrain and elevation (AWS Open Data), and route planning (routing.openstreetmap.de, which receives your waypoints).{drive ? ` Google Drive receives only the files you save there, in a “${DRIVE_FOLDER_NAME}” folder; Stride can't see anything else in your Drive.` : ''}</p>
           <div className="list-row">
             <span>Last backup</span>
             <span className={s.lastBackupAt ? 'muted small' : 'small'} style={s.lastBackupAt ? undefined : { color: 'var(--warn)' }}>{s.lastBackupAt ? fmtDate(s.lastBackupAt) : 'Never'}</span>
@@ -85,7 +108,9 @@ export function SettingsPage() {
             </div>
           )}
           <div className="row wrap">
+            {drive && <button className="btn sm primary" disabled={driveBusy} onPointerDown={warmDrive} onFocus={warmDrive} onClick={backupDrive}>{driveBusy ? <span className="spinner" /> : <Icon name="upload" size={16} />} Back up to Google Drive</button>}
             <button className="btn sm" onClick={backup}><Icon name="download" size={16} /> Export backup</button>
+            <button className="btn sm" onClick={exportLog}><Icon name="download" size={16} /> Walk log (CSV)</button>
             <button className="btn sm" onClick={() => file.current?.click()}><Icon name="upload" size={16} /> Import backup</button>
             <input ref={file} type="file" accept="application/json,.json" hidden onChange={async (e) => {
               const f = e.target.files?.[0]; e.target.value = '';
@@ -99,6 +124,7 @@ export function SettingsPage() {
             <button className="btn sm" disabled={busy} onClick={async () => { setBusy(true); try { toast(`Added ${await seedDemoData(s)} demo walks`); } finally { setBusy(false); } }}>{busy ? <span className="spinner" /> : 'Add demo walks'}</button>
             <button className="btn sm" disabled={busy} onClick={async () => { const n = await deleteActivitiesBySource(['demo']); toast(n ? `Removed ${n} demo walks` : 'No demo walks to remove'); }}>Remove demo walks</button>
             <button className="btn sm danger" onClick={async () => { if (confirm('Delete ALL walks, routes and goals? This cannot be undone.')) { await clearAllData(); toast('All data deleted'); } }}><Icon name="trash" size={16} /> Delete all</button>
+            {drive && <button className="btn sm ghost" onClick={() => { disconnectDrive(); toast('Signed out of Google Drive'); }}>Sign out of Drive</button>}
           </div>
         </div>
         <div className="faint small" style={{ textAlign: 'center' }}>Stride 0.1 · Map data © OpenStreetMap contributors · Terrain © Mapzen/AWS Open Data</div>

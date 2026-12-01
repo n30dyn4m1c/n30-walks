@@ -9,7 +9,7 @@
  */
 import { destination, pathLength, haversine, type LngLat } from './geo';
 
-const BASE = (import.meta.env?.VITE_ROUTING_URL as string | undefined) ?? 'https://routing.openstreetmap.de/routed-foot/route/v1/foot';
+const BASE = (import.meta.env?.VITE_ROUTING_URL as string | undefined)?.trim() || 'https://routing.openstreetmap.de/routed-foot/route/v1/foot';
 
 export interface RouteResult {
   geometry: LngLat[];

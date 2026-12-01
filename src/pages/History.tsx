@@ -5,10 +5,10 @@ import { ActivityRow } from './Home';
 import { Icon } from '../components/Icon';
 import { fmtDistance, fmtDurationShort, distanceUnit, uid } from '../lib/format';
 import { parseGpx } from '../lib/gpx';
-import { buildAndSaveActivity } from '../lib/activityBuilder';
+import { buildAndSaveActivity, importWalkRecord } from '../lib/activityBuilder';
+import { looksLikeWalkRecord } from '../lib/walkRecord';
 import { db, findDuplicateActivity } from '../db/db';
 import { pathLength } from '../lib/geo';
-import { hasVehicleStretch } from '../lib/stats';
 import type { Activity } from '../types';
 
 export function HistoryPage() {
@@ -18,15 +18,22 @@ export function HistoryPage() {
   const nav = useNavigate();
   const file = useRef<HTMLInputElement>(null);
 
-  const importGpx = async (f: File) => {
+  const importFile = async (f: File) => {
     try {
-      const g = parseGpx(await f.text());
+      const text = await f.text();
+      if (looksLikeWalkRecord(text)) {
+        const r = await importWalkRecord(text, settings);
+        toast(r.duplicate ? 'This walk is already in your history' : 'Imported walk');
+        nav(`/activity/${r.activity.id}`);
+        return;
+      }
+      if (/^\s*[{[]/.test(text)) throw new Error('This is not a GPX file or walk record. Full backups are imported in Settings.');
+      const g = parseGpx(text);
       if (g.hasTime) {
         const dup = await findDuplicateActivity(g.points[0].t, pathLength(g.coords));
         if (dup) { toast('This walk is already in your history'); nav(`/activity/${dup.id}`); return; }
-        const mode = hasVehicleStretch(g.points) ? 'mixed' : 'walk';
-        const a = await buildAndSaveActivity(g.points, { settings, source: 'gpx', name: g.name, mode });
-        toast(mode === 'mixed' ? 'Imported as a mixed journey (it includes a ride)' : 'Imported walk');
+        const a = await buildAndSaveActivity(g.points, { settings, source: 'gpx', name: g.name, pauses: g.pauses });
+        toast('Imported walk');
         nav(`/activity/${a.id}`);
       } else {
         // No timestamps → it's a route, not a recorded activity.
@@ -51,8 +58,8 @@ export function HistoryPage() {
     <div className="page">
       <div className="page-head">
         <h1>History</h1>
-        <button className="btn sm" onClick={() => file.current?.click()}><Icon name="upload" size={16} /> Import GPX</button>
-        <input ref={file} type="file" accept=".gpx,application/gpx+xml,application/xml" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) importGpx(f); e.target.value = ''; }} />
+        <button className="btn sm" onClick={() => file.current?.click()}><Icon name="upload" size={16} /> Import</button>
+        <input ref={file} type="file" accept=".gpx,.json,application/gpx+xml,application/xml,application/json" hidden aria-label="Import a GPX file or walk record" onChange={(e) => { const f = e.target.files?.[0]; if (f) importFile(f); e.target.value = ''; }} />
       </div>
       {activities && activities.length === 0 && <div className="empty">No walks recorded yet.</div>}
       <div className="stack-lg">

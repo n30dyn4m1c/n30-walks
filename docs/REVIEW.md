@@ -9,6 +9,7 @@ Each item has a status so work can continue across sessions.
 - **First fix round:** PR #5, merged as `4182674`.
 - **Second fix round:** action-plan steps 1–4 (M2, M3, M4, M8, M9, M10, the accessibility batch and the recording UX).
 - **Third fix round:** action-plan step 5 (M7, M6), plus GPX dedupe and the split-pace guard.
+- **Fourth round (walking only):** mixed journeys (run / vehicle) removed; [GPS jump review](#gps-jump-review) with fixes G1–G7; walk records (`.walk.json`, GPX with pause segments, CSV log) and opt-in Google Drive saving.
 - **How to continue:** pick the next ⬜ item from the [action plan](#action-plan) and change its status here in the same PR as the fix.
 
 ---
@@ -18,6 +19,56 @@ Each item has a status so work can continue across sessions.
 The structure is clean: pure, unit-tested modules for the GPS filter, stats and flyover camera plan; a small observable recorder; and one overlay renderer shared by preview, MP4 and JPEG. TypeScript runs in strict mode. The frame-by-frame WebCodecs export is the right design.
 
 The weak spots were where the layers meet (recorder ↔ stats, recording ↔ storage, web ↔ native). The worst of those are fixed (round 1). What remains is mostly medium-priority robustness, accessibility and UX polish.
+
+---
+
+## GPS jump review
+
+Round 4 reviewed every path a fix takes: provider → `GpsFilter` → recorder → `stats` → saved walk. The filter itself was already sound against one-off spikes, short bursts, coarse first fixes and signal gaps (its tests still pass unchanged). The jumps that remained came from what a forward-only filter cannot know, and from how its output was counted.
+
+### Root causes and fixes
+
+| ID | Root cause | Where | Fix | Status |
+|---|---|---|---|---|
+| G1 | **Confirmed jumps were counted as distance.** When three consistent fixes disagree with the prediction, the filter re-seeds there and emits a point. That is right when the old position was wrong, but the segment *to* that point was then summed as walking: a bad anchor or a multipath cluster added tens of metres and could set a fake best effort. | `stats.ts` | `isJump()`: a segment that needs more than `MAX_WALK_SPEED_MPS` (4 m/s) after allowing for both points' position error counts no distance or moving time. Its length is reported as `stats.gps.skippedM`. | ✅ |
+| G2 | **Multipath excursions.** In street canyons and under trees, a phone can report a run of fixes 30–80 m off with a *good* accuracy figure. Because they agree with each other, the glitch confirmation accepts them, and the track draws an out-and-back spike. | `stats.ts`, `activityBuilder.ts` | `removeExcursions()` runs on save: a jump out and a jump back within 90 s, no pause inside, and a plausible walking bridge between the points either side → the excursion points are dropped. Counted in `stats.gps.excursions`. Conservative: never touches the first or last stretch. | ✅ |
+| G3 | **Faster-than-walking movement counted** (the reason "mixed journeys" existed). With the recording left on in a bus, the walking filter alternates between lagging behind (slow, plausible segments) and re-seeding with a jump, so about a sixth of the ride (560 m of 3.3 km in the test) was counted as walking. | `stats.ts` | `WalkSegments` also skips segments while the **net** displacement over the last 20 s (jumps included) is faster than walking. An out-and-back glitch nets to nothing and doesn't trip it. Measured: 3.3 km bus ride → walk counted within 2.4% of the true 1.68 km. | ✅ |
+| G4 | **Segments with zero duration added distance with no time** (duplicate timestamps from a provider). | `stats.ts` | Counted as skipped. | ✅ |
+| G5 | **Start of a walk could drop fixes.** `start()` re-stamped the seed fix to the app clock, so every later fix whose device timestamp was behind that clock was rejected as stale (seconds of fixes with a GPS-time vs system-clock offset, common with native location times). | `recorder.ts` | The seed keeps its own timestamp and the walk starts then. Regression test: 5 s clock lag → 0 rejected fixes (5 before). | ✅ |
+| G6 | **No visibility into GPS quality.** Device testing had nothing to compare. | `stats.ts`, `Activity.tsx` | `stats.gps`: median accuracy, signal gaps, skipped distance, excursions removed. The walk page shows it ("551 GPS points · ±4 m typical · 85 m of GPS jumps not counted"). | ✅ |
+| G7 | Live and saved stats must agree (H1). | `recorder.ts`, `stats.ts` | One stateful rule (`WalkSegments`), fed in order by both; it only looks backwards. The one intended difference: excursions are removed on save, so a saved walk can be a few metres shorter than the live figure after an excursion. | ✅ |
+
+`STATS_VERSION` is now 3, so stored walks are recomputed once on launch with G1, G3 and G4. Their tracks are not rewritten (G2 applies to new saves and imports).
+
+### Tuning data
+
+The pipeline test (`src/lib/pipeline.test.ts`) feeds synthetic walks through filter → excursion removal → stats.
+
+| Scenario | Result |
+|---|---|
+| 144 noisy 3 km loops: 12 seeds × noise 3/5/8 m × 1.0–2.6 m/s, 1% wild fixes | 0 false excursions. Skipped distance ≤ 50 m (≤ 1.7%), only at 8 m noise, mostly the first re-anchor |
+| 15 s multipath cluster 60 m off, reported ±8 m | Filter alone draws a 65 m spike; saved track max offset 4 m; distance within 3% |
+| Walk 560 m, bus 3.3 km, walk 1.12 km, recording on | 1.72 km counted (true 1.68 km); walking pace kept |
+| An earlier, simpler per-segment cap (4 m/s on raw segment speed) | Rejected: points 2–3 s apart with ±4 m jitter read as 4–5 m/s, so 10–300 m per 3 km was wrongly dropped at brisk pace |
+
+### Residual risks
+
+- **Real multipath is messier than the synthetic cluster.** An excursion longer than 90 s, or one that drifts back slowly instead of jumping, is kept. Its distance still mostly doesn't count (G1 and G3), but the line shows on the map.
+- **A one-way jump costs up to 20 s of walking** (~28 m) right after it: the net-speed window still includes the jump.
+- **The first ~15 s of a ride can count** before the sustained rule has enough history. A bus crawling in traffic below 4 m/s counts as walking.
+- **Brief running above 4 m/s is not counted.** That is intended for a walking-only app.
+- **The filter's tuning comes from simulation.** `accelNoise`, `confirmFixes` and `startAccuracyM` have not been checked against recorded device traces.
+- **Doppler speed is unused.** Native and most web providers report `speed`; using it to confirm or reject jumps needs real traces first.
+
+### Real-device tests (recommended)
+
+1. **Urban canyon:** walk 20 minutes between tall buildings, Android native build, screen off. Check the map for spikes and the GPS line for excursions or skipped distance.
+2. **Tree cover / park:** same, under dense canopy.
+3. **Start indoors, walk out:** start at a window, walk outside within a minute. Is the first stretch anchored correctly? How much is "not counted"?
+4. **Forgotten stop:** walk, ride a bus or car for 5+ minutes with the recording on, walk again. Expect only the walking to count.
+5. **Tunnel or underpass gap:** expect one "signal gap" and a straight line, with no extra distance beyond the straight line.
+6. **Clock offset:** set the phone's time manually 1 minute ahead, record 5 minutes. No fixes should be rejected after the start.
+7. **Raw traces for tuning:** export the `.walk.json` from each test and share it. Filter tuning should be checked against these.
 
 ---
 
@@ -168,6 +219,8 @@ Next suggested order (all ⬜ items above):
 
 - Round 2 recording smoke test (headless Chromium): denied-location card with Try again; signal meter; following a planned route shows "to go" and an "Off route" warning after moving 300 m away; a tap on Finish only hints, a 1 s hold opens it; the recording pill shows on History and leads back to Record; Discard needs two taps. The e2e `finishWalk` now opens Finish with the keyboard.
 
+- Round 4: `npm test` passes (72 tests: pipeline sweep, jump/ride/excursion stats, recorder clock lag, walk records, CSV, GPX export, legacy mixed-journey migration, Drive client against a fake Drive). `npm run build` passes. Browser check of the built app with a test Drive client ID and Google sign-in and Drive mocked (headless Chromium): Drive backup uploads the backup JSON and CSV log; "Save to Google Drive" uploads the GPX and `.walk.json`; both files download; re-importing the record finds the existing walk, and after deleting it restores it; a two-segment GPX import restores one pause; the Record screen shows only "Start walk"; no page errors. The full `npm run e2e` was not re-run (the video export takes ~1 h here).
+
 ### Needs a real device
 1. Native share-sheet save of backup, GPX and MP4 on Android and iOS, including the chunked `appendFile` writes on Android.
 2. Android background tracking over 30+ minutes with the screen off (Doze, aggressive vendor ROMs). This may need a battery-optimisation prompt.
@@ -177,6 +230,8 @@ Next suggested order (all ⬜ items above):
 6. Finishing a walk offline (airplane mode): saves quickly; elevation fills in later when online.
 7. Safari on iOS without home-screen install: storage protection status.
 8. Hold-to-finish with a gloved or wet finger, and the off-route vibration, on a real walk. Check that 40 m is a sensible off-route threshold in town.
+9. The GPS jump tests in [Real-device tests](#real-device-tests-recommended).
+10. Google Drive sign-in on Android Chrome and iOS Safari (popup), and the installed PWA, with a real client ID.
 
 ### Assumptions
 - `android/` and `ios/` are generated by `scripts/mobile.mjs`, so the plugin's merged manifest wasn't inspected. The review assumes it declares `foregroundServiceType="location"`.
@@ -186,3 +241,4 @@ Next suggested order (all ⬜ items above):
 - **Gap policy:** implemented as "count the distance, credit time at the slowest moving speed". Change this if you'd rather exclude gap distance entirely.
 - M8 is implemented as "demo/simulated walks count only until the first real walk". Say if you'd rather they never count.
 - Is the web/PWA build a real target for pocket tracking, or a demo? This decides how much effort goes into the web lock-screen UX.
+- Round 4 open points (walking-only thresholds, legacy mixed journeys, Drive behaviour, licence) are listed in the round-4 pull request.

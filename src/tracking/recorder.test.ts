@@ -115,4 +115,20 @@ describe('recorder', () => {
     expect(after.distanceM).toBeCloseTo(before.distanceM, 3);
     expect(after.movingS).toBeCloseTo(before.movingS, 3);
   });
+
+  it('keeps fixes whose device time lags the app clock at the start', async () => {
+    // GPS fix times run 5 s behind the app clock (device clock not synced to GPS time).
+    gps.now = T0 + 5000;
+    await recorder.acquire();
+    gps.onFix?.(fixAt(0, 0));
+    await recorder.start();
+    for (let i = 1; i <= 120; i++) {
+      gps.now = T0 + i * 1000 + 5000;
+      gps.onFix?.(fixAt(i * 1.4, i));
+    }
+    const s = recorder.getState();
+    expect(s.rejected).toBe(0);
+    expect(s.distanceM).toBeGreaterThan(150);
+    expect(s.startedAt).toBe(T0); // the walk starts at the seed fix, not after it
+  });
 });

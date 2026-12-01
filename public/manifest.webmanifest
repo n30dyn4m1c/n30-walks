@@ -1,6 +1,7 @@
 {
   "name": "Stride — Walk Tracker",
   "short_name": "Stride",
+  "description": "Record your walks with filtered GPS, replay them as 3D terrain flyovers, and export walk records.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

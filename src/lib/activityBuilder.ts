@@ -2,12 +2,13 @@
  * Turns a finished set of track points into a persisted Activity + Track:
  * DEM elevation correction → stats → bbox/preview → save.
  */
-import type { Activity, ActivitySource, Settings, Track, TrackingMode, TrackPoint } from '../types';
+import type { Activity, ActivitySource, Settings, Track, TrackPoint } from '../types';
 import { bbox, simplifyToCount } from './geo';
-import { computeStats, toLngLat, STATS_VERSION } from './stats';
+import { computeStats, removeExcursions, toLngLat, STATS_VERSION } from './stats';
 import { sampleElevations } from './elevation';
-import { defaultJourneyName, defaultWalkName, uid, M_PER_MI } from './format';
-import { db, getSettings, saveActivity, updateSettings } from '../db/db';
+import { defaultWalkName, uid, M_PER_MI } from './format';
+import { db, findDuplicateActivity, getSettings, saveActivity, updateSettings } from '../db/db';
+import { parseWalkRecord } from './walkRecord';
 import { proceduralLoop, timedWalk, DEMO_START } from './demo';
 import { destination } from './geo';
 import { GpsFilter } from './gpsFilter';
@@ -28,22 +29,26 @@ export interface BuildOptions {
   id?: string;
   /** Delete the recording draft in the same transaction as the save. */
   clearDraft?: boolean;
-  /** 'mixed' = a journey that may include vehicle stretches (default 'walk'). */
-  mode?: TrackingMode;
 }
 
-/** Walks become hikes when they climb a lot; mixed journeys stay mixed. */
-function activityType(mixed: boolean, elevGainM: number, current?: Activity['type']): Activity['type'] {
-  if (mixed) return 'mixed';
-  return elevGainM > 150 ? 'hike' : current ?? 'walk';
+/**
+ * Activity type. Stride records walks only: a walk that climbs a lot is a hike.
+ * Anything else, including legacy "mixed" journeys from older versions, is a walk.
+ */
+export function walkType(elevGainM: number, current?: string): Activity['type'] {
+  return elevGainM > 150 || current === 'hike' ? 'hike' : 'walk';
 }
+
+/** Default names of legacy mixed journeys ("Morning journey") become walk names. */
+const LEGACY_JOURNEY_NAME = /^(Night|Morning|Afternoon|Evening) journey$/;
 
 export async function buildAndSaveActivity(rawPoints: TrackPoint[], opts: BuildOptions): Promise<Activity> {
   if (rawPoints.length < 2) throw new Error('Not enough GPS points to save this walk.');
-  const mixed = opts.mode === 'mixed';
-  const { points, source: elevationSource } = await withDemElevation(rawPoints);
+  // Drop out-and-back GPS excursions before anything is derived from the track.
+  const cleaned = removeExcursions(rawPoints, opts.pauses);
+  const { points, source: elevationSource } = await withDemElevation(cleaned.points);
   const stats = computeStats(points, {
-    mixed,
+    excursions: cleaned.excursions,
     weightKg: opts.settings.weightKg,
     strideM: opts.settings.strideM,
     pauses: opts.pauses,
@@ -54,8 +59,8 @@ export async function buildAndSaveActivity(rawPoints: TrackPoint[], opts: BuildO
   const now = Date.now();
   const activity: Activity = {
     id: opts.id ?? uid(),
-    name: opts.name ?? (mixed ? defaultJourneyName(points[0].t) : defaultWalkName(points[0].t)),
-    type: activityType(mixed, stats.elevGainM),
+    name: opts.name ?? defaultWalkName(points[0].t),
+    type: walkType(stats.elevGainM),
     startedAt: points[0].t,
     endedAt: points[points.length - 1].t,
     source: opts.source,
@@ -73,14 +78,14 @@ export async function buildAndSaveActivity(rawPoints: TrackPoint[], opts: BuildO
 
 /** Recompute stats (e.g. after units/weight change) from the stored track. */
 export function recomputeStats(activity: Activity, track: Track, settings: Settings, elevationSource?: 'dem'): Activity {
-  const mixed = activity.type === 'mixed';
   const stats = computeStats(track.points, {
-    mixed,
     weightKg: settings.weightKg, strideM: settings.strideM, pauses: track.pauses,
     elevationSource: elevationSource ?? (activity.stats.elevationSource === 'dem' ? 'dem' : undefined),
     splitM: settings.units === 'imperial' ? M_PER_MI : 1000,
+    excursions: activity.stats.gps?.excursions,
   });
-  return { ...activity, stats, type: activityType(mixed, stats.elevGainM, activity.type), updatedAt: Date.now() };
+  const name = LEGACY_JOURNEY_NAME.test(activity.name) ? activity.name.replace(/journey$/, 'walk') : activity.name;
+  return { ...activity, name, stats, type: walkType(stats.elevGainM, activity.type), updatedAt: Date.now() };
 }
 
 /** Recompute every stored activity in one transaction (units/weight change, algorithm update). */
@@ -165,4 +170,19 @@ export async function seedDemoData(settings: Settings, center = DEMO_START): Pro
     await buildAndSaveActivity(pts, { settings, source: 'demo', name: `${defaultWalkName(day.getTime())} (demo)` });
   }
   return plans.length;
+}
+
+/**
+ * Import a single walk record (`*.walk.json`, see walkRecord.ts). The walk keeps
+ * its id, so importing the same file twice updates rather than duplicates it;
+ * the same recording under another id (e.g. from a GPX import) is also found.
+ * Stats are recomputed with this device's settings (units, weight, stride).
+ */
+export async function importWalkRecord(json: string, settings: Settings): Promise<{ activity: Activity; duplicate: boolean }> {
+  const rec = parseWalkRecord(json);
+  const same = (await db.activities.get(rec.activity.id)) ?? (await findDuplicateActivity(rec.activity.startedAt, rec.activity.stats.distanceM));
+  if (same) return { activity: same, duplicate: true };
+  const activity = recomputeStats(rec.activity, rec.track, settings);
+  await saveActivity(activity, rec.track);
+  return { activity, duplicate: false };
 }

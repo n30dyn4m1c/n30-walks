@@ -6,3 +6,6 @@ ios
 .DS_Store
 e2e-output
 *.tsbuildinfo
+.env
+.env.local
+.env.*.local
