@@ -46,11 +46,14 @@ const isPath = (v: unknown): v is [number, number][] => Array.isArray(v) && v.ev
 const oneOf = (list: readonly unknown[], v: unknown) => list.includes(v);
 const isPair = (v: unknown): v is [number, number] => Array.isArray(v) && v.length === 2 && isNum(v[0]) && isNum(v[1]);
 
-function validActivity(a: unknown): a is Activity {
+/** 'mixed' journeys came from an older version; they are imported as walks (see normalizeActivity). */
+const ACTIVITY_TYPES = ['walk', 'hike', 'mixed'];
+
+export function validActivity(a: unknown): a is Activity {
   if (!isObj(a)) return false;
   const s = a.stats;
   return isStr(a.id) && typeof a.name === 'string' && isNum(a.startedAt) && isNum(a.endedAt)
-    && (a.type === 'walk' || a.type === 'hike' || a.type === 'mixed') && oneOf(ACTIVITY_SOURCES, a.source)
+    && oneOf(ACTIVITY_TYPES, a.type) && oneOf(ACTIVITY_SOURCES, a.source)
     && isObj(s) && isNum(s.distanceM) && isNum(s.elapsedS) && isNum(s.movingS)
     && isObj(s.bestEfforts) && Array.isArray(s.splits)
     && Array.isArray(a.bbox) && a.bbox.length === 4 && a.bbox.every(isNum)
@@ -61,7 +64,19 @@ const validPoint = (p: unknown): p is TrackPoint =>
   isObj(p) && isNum(p.lat) && isNum(p.lon) && isNum(p.t) && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180
   && (p.ele == null || isNum(p.ele)) && (p.acc == null || isNum(p.acc));
 
-function validTrack(t: unknown): t is Track {
+/**
+ * Stride is walking-only. A legacy mixed journey becomes a walk; its stale
+ * journey breakdown is dropped and the caller recomputes its stats.
+ */
+export function normalizeActivity(a: Activity): Activity {
+  const legacy = a as Omit<Activity, 'type'> & { type: string; stats: Activity['stats'] & { journey?: unknown } };
+  if (legacy.type !== 'mixed' && legacy.stats.journey === undefined) return a;
+  const { journey: _journey, ...stats } = legacy.stats;
+  void _journey;
+  return { ...a, type: legacy.type === 'hike' ? 'hike' : 'walk', stats };
+}
+
+export function validTrack(t: unknown): t is Track {
   return isObj(t) && isStr(t.activityId) && Array.isArray(t.points) && t.points.length >= 2
     && t.points.every(validPoint) && Array.isArray(t.pauses) && t.pauses.every(isPair);
 }
@@ -128,7 +143,7 @@ export function parseBackup(json: string, defaults: Settings): ParsedBackup {
 
   return {
     version,
-    activities: activities.ok,
+    activities: activities.ok.map(normalizeActivity),
     tracks: tracks.ok,
     routes: routes.ok,
     goals: goals.ok,

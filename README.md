@@ -1,193 +1,206 @@
-# Stride: a personal walking tracker
+# Stride
 
-Stride records your walks with GPS, shows them on a 3D terrain map, plays a 3D flyover video of the route, and exports 9:16 images and MP4s ready for **WhatsApp Status**. It is personal only: there are no feeds, followers, kudos, clubs or leaderboards. Your data stays on your device.
+[![Android APK](https://github.com/n30dyn4m1c/n30-walks/actions/workflows/android-apk.yml/badge.svg)](https://github.com/n30dyn4m1c/n30-walks/actions/workflows/android-apk.yml)
+![Platform: Web PWA · Android · iOS](https://img.shields.io/badge/platform-Web%20PWA%20%C2%B7%20Android%20%C2%B7%20iOS-3ddc84)
+![TypeScript + React](https://img.shields.io/badge/TypeScript-React%2019-3178c6)
 
-```
-npm install && npm run dev        # web (desktop + phone on the same Wi-Fi)
-npm run mobile:android            # native Android build (Android Studio)
-npm run mobile:ios                # native iOS build (Xcode, macOS only)
+**React PWA and Capacitor app for recording walks: filtered GPS, 3D terrain flyovers, GPX and Google Drive export.**
+
+Stride is a personal, walking-only tracker. It records walks with a glitch-resistant GPS pipeline, shows them on a 3D terrain map, plays a flyover video of the route, and exports 9:16 images and MP4s for WhatsApp Status. There are no feeds, followers, clubs or leaderboards, and no account: walks live on the device in IndexedDB and leave it only when you export them.
+
+```bash
+npm install && npm run dev        # web (desktop, or a phone on the same Wi-Fi)
 ```
 
 ---
 
-## 1. Architecture overview and tech stack
+## Features
 
-```
-┌──────────────────────── React 19 + TypeScript (one codebase) ────────────────────────┐
+- **Walk recording.** GPS with accuracy gating, a constant-velocity Kalman filter, glitch confirmation, gap re-seeding and stationary suppression. Pause and resume, auto-pause indicator, hold-to-finish, crash-safe draft that survives reloads and app kills.
+- **Walking only.** Anything faster than walking (GPS jumps, or a bus ride with the recording left on) adds no distance, pace, steps or records. Out-and-back GPS excursions are removed when the walk is saved.
+- **Walk page.** Pace-coloured route on 3D terrain, five map styles, DEM elevation profile linked to the map, splits, personal-record badges, and a GPS quality line (typical accuracy, signal gaps, jumps not counted).
+- **Walk records.** Save any walk as a lossless `.walk.json` record (re-importable) or as GPX (pauses become track segments). Export a CSV log of all walks and a full JSON backup.
+- **Google Drive.** On the web build, "Save to Google Drive" and "Back up to Google Drive" upload to a `Stride walks` folder (opt-in, `drive.file` scope). On Android and iOS the share sheet saves to Drive or Files.
+- **3D flyover and WhatsApp Status.** Intro swoop, chase cam and outro orbit; 1080×1920 (or 720p) H.264 MP4 under 16 MB and a JPEG still; three overlay templates with custom colours and stats.
+- **Routes.** Plan routes snapped to footpaths, generate round-trip loops of a target length, follow a route while recording with "to go" and off-route warnings.
+- **Progress.** Personal records (1 km, mile, 5 km, 10 km, half marathon distance), goals for any metric and period, streaks, weekly and monthly trends.
+- **Desk testing.** A GPS simulator (5×/10×/30×) feeds noisy fixes with glitches through the real pipeline, and demo walks fill every screen.
+
+---
+
+## How it works
+
+```text
+┌──────────────────────── React 19 + TypeScript (one codebase) ─────────────────────────┐
 │ pages/      Today · Record · History · Activity · Studio · Routes · Progress · Settings│
-│ components/ MapView (MapLibre) · Charts (SVG) · UI primitives                         │
-├───────────────────────────────────────────────────────────────────────────────────────┤
-│ tracking/   recorder (state machine + crash-safe draft) ← LocationProvider interface  │
-│             ├─ WebProvider        W3C Geolocation (browser / PWA)                     │
-│             ├─ NativeProvider     Capacitor background-geolocation (foreground svc)   │
-│             └─ SimulatedProvider  accelerated noisy replay for desk testing           │
-│ lib/        gpsFilter (constant-velocity Kalman) · stats · records · elevation (DEM)  │
-│             routing (OSRM foot) · gpx · geo · mapStyles · mapLayers · format · demo   │
+│ components/ MapView (MapLibre) · Charts (SVG) · UI primitives                          │
+├────────────────────────────────────────────────────────────────────────────────────────┤
+│ tracking/   recorder (state machine + crash-safe draft) ← LocationProvider             │
+│             ├─ WebProvider        W3C Geolocation (browser / PWA)                      │
+│             ├─ NativeProvider     Capacitor background-geolocation (foreground service)│
+│             └─ SimulatedProvider  accelerated noisy replay for desk testing            │
+│ lib/        gpsFilter · stats · records · elevation (DEM) · walkRecord · googleDrive   │
+│             routing (OSRM foot) · gpx · geo · mapStyles · mapLayers · format · demo    │
 │ flyover/    plan.ts (pure camera math, tested) · scene.ts (binds the plan to MapLibre) │
-│ media/      overlay (shared canvas renderer) · videoExport (WebCodecs → H.264 MP4)    │
-│             imageExport (JPEG) · share (Web Share / Capacitor Share / download)       │
-│ db/         Dexie / IndexedDB: activities · tracks · routes · goals · settings · draft│
-└───────────────────────────────────────────────────────────────────────────────────────┘
+│ media/      overlay · videoExport (WebCodecs → H.264 MP4) · imageExport · share        │
+│             walkExport (walk files, Drive uploads)                                     │
+│ db/         Dexie / IndexedDB: activities · tracks · routes · goals · settings · draft │
+└────────────────────────────────────────────────────────────────────────────────────────┘
         Web: Vite PWA                       Mobile: Capacitor 8 shell (Android / iOS)
 ```
+
+### GPS pipeline
+
+```text
+raw fix ─▶ gpsFilter.ts ─────────────────────────────────────▶ track points ─▶ stats.ts ──────────────────────▶ saved walk
+           accuracy gate · warm-up on a good fix                               WalkSegments: pauses, jumps, rides
+           prediction gate + 3-fix glitch confirmation                         removeExcursions (on save)
+           gap re-seed · Kalman smoothing · stationary suppression             distance, pace, splits, PRs, GPS quality
+```
+
+The recorder and the saved stats use the same `WalkSegments` rule, so the numbers on screen while walking are the numbers that get saved. A segment counts as a **jump** when it needs more than 4 m/s after allowing for both points' position error; the sustained rule skips segments while the net movement over the last 20 s is faster than walking. The full diagnosis, tuning data and residual risks are in [`docs/REVIEW.md`](docs/REVIEW.md#gps-jump-review).
+
+### Walk records
+
+| File | Contents | Use it for |
+|---|---|---|
+| `YYYY-MM-DD-name.walk.json` | Format `stride-walk` v1: the stored walk and its full track (points, pauses), plus a readable summary (ISO times, UTC offset, distance, times, pace, climb, steps, kcal) | Lossless archive. Import it back from **History → Import**; stats are recomputed with that device's settings, and importing twice finds the existing walk |
+| `YYYY-MM-DD-name.gpx` | GPX 1.1 track, one `<trkseg>` per stretch between pauses, notes in `<desc>` | Other maps and fitness apps; History → Import restores the pauses |
+| `stride-walks.csv` | One row per walk, metric units, local date and time | Spreadsheets (Google Sheets, Excel) |
+| `stride-backup-YYYY-MM-DD.json` | Everything: walks, tracks, routes, goals, settings | Moving to a new device (Settings → Import backup) |
 
 ### Why this stack
 
 | Decision | Choice | Why |
 |---|---|---|
-| App framework | **React + Vite + TypeScript web app, wrapped with Capacitor** for Android and iOS | One codebase covers web and mobile. MapLibre GL JS is the most capable open 3D terrain engine, and it runs natively in the browser and in a WebView. A WebView also gives **WebCodecs** (hardware H.264 encoding) and canvas compositing, which the video export depends on. Flutter and React Native have no mature, free 3D-terrain flyover map that can also be captured frame by frame into an MP4. |
-| Maps / 3D | **MapLibre GL JS 5** with `raster-dem` terrain, sky/fog, hillshade and `color-relief` | Open source and needs no API key. It supports true 3D terrain with pitch up to 85°. Route, marker and halo are all drawn in WebGL, so the exported frames contain exactly what you see in the player. |
-| Tiles | OpenFreeMap (Outdoor, Light), CARTO (Dark), Esri (Satellite), **self-built "Relief" style** from AWS Terrarium DEM | None need a key. Relief needs only DEM tiles, so it is also the **automatic fallback** when a basemap provider can't be reached. |
-| Background GPS | `@capacitor-community/background-geolocation` | Runs an Android foreground service and uses iOS background location mode, so tracking continues with the screen off. Browsers can't do this, and the app says so on screen. |
-| Video | **Frame-by-frame rendering → WebCodecs `VideoEncoder` (H.264) → Mediabunny MP4 muxer** | This gives a deterministic, perfectly smooth 30 fps MP4 at 1080×1920 with fast-start, on any device speed. A slow phone just takes longer to export. MediaRecorder screen capture drops frames and produces WebM on Chrome, which WhatsApp doesn't accept. |
-| Storage | **IndexedDB via Dexie** | Local-first and works offline. It is identical in the browser and in the native WebView. Tracks are stored separately from summaries, so list and analytics screens stay fast. |
-| Routing | OSRM `foot` profile (FOSSGIS public instance), with a straight-line fallback | No key needed. Override it with `VITE_ROUTING_URL` to self-host. |
+| App framework | React + Vite + TypeScript, wrapped with Capacitor | One codebase for web and mobile. MapLibre's 3D terrain and WebCodecs H.264 encoding both run in the browser and the native WebView. |
+| Maps / 3D | MapLibre GL JS 5 with `raster-dem` terrain, hillshade and `color-relief` | Open source, no API key, true 3D terrain, and the route is drawn in WebGL so exported frames match the player. |
+| Tiles | OpenFreeMap, CARTO, Esri, and a self-built Relief style from AWS Terrarium DEM | No keys. Relief needs only DEM tiles and is the automatic fallback. |
+| Background GPS | `@capacitor-community/background-geolocation` | Android foreground service and iOS background location, so tracking works with the screen off. |
+| Video | Frame-by-frame render → WebCodecs `VideoEncoder` → Mediabunny MP4 muxer | Deterministic 30 fps 1080×1920 MP4 on any device speed; WhatsApp accepts it. |
+| Storage | IndexedDB via Dexie | Local-first and offline; tracks are stored apart from summaries so lists stay fast. |
+| Routing | OSRM `foot` profile (FOSSGIS public instance), straight-line fallback | No key; set `VITE_ROUTING_URL` to self-host. |
+| Cloud copy | Google Drive REST API with Google Identity Services, `drive.file` scope | User-initiated, no server and no client secret; Stride sees only files it created. |
 
----
+### Data model
 
-## 2. Data model
-
-Types are in `src/types.ts`. Storage is in `src/db/db.ts`.
+Types are in `src/types.ts`, storage in `src/db/db.ts`.
 
 | Table | Key | Contents |
 |---|---|---|
-| `activities` | `id`, indexed `startedAt` | Name, type (`walk`/`hike`/`mixed`), start and end times, `source` (`gps`, `simulated`, `gpx`, `demo`), **`stats`** (distance, elapsed and moving time, average pace and speed, elevation gain/loss/min/max, estimated steps and kcal, **`bestEfforts`** for 1 km / mile / 5 km / 10 km / half marathon, `splits[]`, `elevationSource`, and for mixed journeys a **`journey`** breakdown: total distance/moving time plus per-mode totals for walk, run and vehicle), `bbox`, an 80-point `preview` path for thumbnails, optional `routeId` and `notes` |
-| `tracks` | `activityId` | Full filtered `TrackPoint[]` (`lat`, `lon`, `t`, `ele`, `acc`) and manual `pauses[]` |
-| `routes` | `id`, indexed `updatedAt` | Waypoints, routed geometry, distance, elevation gain, `source` (`planned`, `discovered`, `gpx`, `activity`), and whether it was `snapped` to paths |
-| `goals` | `id` | `metric` (distance, duration, count, elevation, steps), `period` (day, week, month, year), `target` in base units |
-| `settings` | `'settings'` | Units, weight, stride, default map, GPS accuracy threshold, wake lock, and the **default `OverlayConfig`** (template, colours, map style, which stats to show, video length and quality, terrain exaggeration) |
-| `drafts` | `'draft'` | The in-progress recording, including its tracking `mode` (`walk` or `mixed`). It is saved every 5 s and on every state change, so a crash or reload can be resumed. |
+| `activities` | `id`, indexed `startedAt` | Name, type (`walk`, or `hike` above 150 m of climbing), times, `source` (`gps`, `simulated`, `gpx`, `demo`), `stats` (distance, elapsed and moving time, pace, speed, elevation, steps, kcal, `bestEfforts`, `splits`, `elevationSource`, `gps` quality summary), `bbox`, an 80-point `preview`, optional `routeId` and `notes` |
+| `tracks` | `activityId` | Filtered `TrackPoint[]` (`lat`, `lon`, `t`, `ele`, `acc`) and manual `pauses[]` |
+| `routes` | `id`, indexed `updatedAt` | Waypoints, routed geometry, distance, climb, `source`, `snapped` |
+| `goals` | `id` | `metric`, `period`, `target` |
+| `settings` | `'settings'` | Units, weight, stride, default map, GPS accuracy threshold, wake lock, default overlay |
+| `drafts` | `'draft'` | The in-progress recording, saved every 5 s and on every state change |
 
-**Personal records are derived, not stored.** `computeRecords()` takes the minimum or maximum over each activity's `bestEfforts` and totals. Deleting or editing a walk can therefore never leave a stale record behind. Goals, streaks and trends are derived from activity summaries the same way.
-
----
-
-## 3. Feature plan (prioritised) and status
-
-| P | Feature | Status |
-|---|---|---|
-| P0 | GPS recording: filtering, pause/resume, auto-pause indicator, wake lock, crash recovery, Finish → Save / Keep walking / Discard sheet | ✅ |
-| P0 | Activity map (pace-coloured route, 3D terrain, style switcher) with full stats, DEM elevation profile linked to the map, and splits | ✅ |
-| P0 | 3D flyover player: intro swoop, chase cam, outro orbit; progressive path; moving marker; live stats overlay; elevation progress chart | ✅ |
-| P0 | WhatsApp Status export: 1080×1920 (or 720p) H.264 MP4 under 16 MB, and a 1080×1920 JPEG; share sheet or download | ✅ |
-| P0 | GPS simulator (5×/10×/30×) and demo data, so everything can be tested at a desk | ✅ |
-| P1 | Customisable overlays: 3 templates, 5 map styles, accent and route colours, stat toggles, title, length, quality, terrain exaggeration | ✅ |
-| P1 | Personal records, goals (any metric and period), streaks, weekly/monthly trends, all-time totals | ✅ |
-| P1 | Route planning (tap waypoints, snapped to footpaths, loop back to start, elevation profile) and discovery (3 generated round-trip loops of a target length) | ✅ |
-| P1 | Follow a saved route while recording; simulate walking a saved route | ✅ |
-| P2 | GPX import (timed → activity, untimed → route) and export; JSON backup and restore; unit and weight recompute | ✅ |
-| P2 | PWA install and offline shell | ✅ |
-| P1 | **Mixed journeys** (walk → bus → walk, runs, rides): vehicle-capable GPS filter, speed-based walk/run/vehicle detection, mode-coloured map, journey breakdown; only on-foot stretches count toward pace, steps, kcal, climbing, goals and PRs | ✅ |
-| Next | Offline map tile packs; native H.264 fallback encoder; Health Connect / HealthKit step counts; audio cues; widget | ⏳ open |
-
-Open bugs, reliability work and UI/UX improvements from the code review are tracked in [`docs/REVIEW.md`](docs/REVIEW.md), with a status per item.
+Personal records, goals, streaks and trends are derived from activity summaries, never stored, so deleting or editing a walk can't leave a stale record. Stored stats carry a `STATS_VERSION` (now 3) and are recomputed once on launch when the algorithm changes; walks recorded as "mixed journeys" by older versions become plain walks then.
 
 ---
 
-## 4. Code layout
+## Files
 
-```
+```text
 src/
   types.ts                 domain types
-  db/db.ts                 Dexie schema, settings, backup/restore
-  lib/geo.ts               haversine, bearing, interpolation, Douglas–Peucker, resample, fit zoom
-  lib/gpsFilter.ts         accuracy + glitch rejection, constant-velocity Kalman, stationary suppression
-  lib/stats.ts             distance, moving time, splits, elevation hysteresis, sliding-window best efforts, MET kcal
-  lib/records.ts           PRs, goal progress, periods, buckets, streaks
-  lib/elevation.ts         Terrarium DEM sampling (bilinear) → elevation that matches the 3D terrain
-  lib/activityBuilder.ts   points → DEM-corrected stats → saved Activity; demo seeding
+  db/db.ts                 Dexie schema, settings, save/delete, backup export and import
+  db/backup.ts             backup and record validation (untrusted JSON)
+  lib/gpsFilter.ts         accuracy + glitch rejection, Kalman filter, stationary suppression
+  lib/stats.ts             WalkSegments (pauses, jumps, rides), removeExcursions, splits, best efforts, MET kcal
+  lib/walkRecord.ts        stride-walk JSON records and the CSV walk log
+  lib/googleDrive.ts       Google Identity Services sign-in and Drive uploads
+  lib/gpx.ts               GPX 1.1 import and export
+  lib/records.ts           PRs, goal progress, periods, streaks
+  lib/elevation.ts         Terrarium DEM sampling
+  lib/activityBuilder.ts   points → cleaned, DEM-corrected stats → saved walk; imports; demo seeding
   lib/routing.ts           OSRM foot routing, loop generator, fallback
-  lib/mapStyles.ts         styles, terrain, sky, relief style
-  lib/mapLayers.ts         route/pace-gradient/endpoint/position layers
-  lib/gpx.ts, format.ts, demo.ts
+  lib/diagnostics.ts       on-device error log (no locations) for Settings → Copy diagnostics
+  lib/geo.ts, mapStyles.ts, mapLayers.ts, format.ts, demo.ts, haptics.ts, wakeLock.ts
   tracking/providers.ts    Web / Native / Simulated location providers
   tracking/recorder.ts     recording state machine + React hook
-  flyover/plan.ts          camera timeline (intro → follow → outro), bearing smoothing, live stats
-  flyover/scene.ts         MapLibre layers + per-frame camera
-  media/overlay.ts         canvas overlay (classic / minimal / bold), shared by preview, MP4 and JPEG
-  media/offscreenMap.ts    fixed-size hidden map used for export frames
+  flyover/plan.ts          camera timeline, bearing smoothing, live stats
+  flyover/scene.ts         MapLibre layers and per-frame camera
+  media/overlay.ts         canvas overlay shared by preview, MP4 and JPEG
   media/videoExport.ts     WebCodecs + Mediabunny pipeline
-  media/imageExport.ts     hero still
-  media/share.ts           native share / Web Share / download
+  media/walkExport.ts      walk files, CSV log and Google Drive uploads
+  media/share.ts           native share sheet, Web Share, download
   components/, pages/      UI
 scripts/e2e.mjs            Playwright end-to-end check (records, exports, ffprobe-validates)
 scripts/mobile.mjs         one-command Capacitor setup with permission patching
+eslint.config.js           ESLint (typescript-eslint, react-hooks), run in CI
+docs/REVIEW.md             code review and fix tracker, GPS jump review, device test plan
+.env.example               optional build settings (Google Drive client ID, routing URL)
 ```
 
-Unit tests sit next to the code (`*.test.ts`) and cover geo math, the GPS filter (noise and accuracy budgets), stats, PRs and goals, and flyover camera smoothness and continuity.
+Unit tests sit next to the code (`*.test.ts`): GPS filter budgets, the full GPS pipeline (no false jumps on brisk or noisy walks, multipath excursions, a forgotten bus ride), stats, records, backups, walk records, CSV, GPX export, the Drive client, the recorder and the flyover camera.
 
 ---
 
-## 5. Setup and run
+## Setup and run
 
-**You need** Node 20+ and npm. Mobile builds also need Android Studio (SDK 35+) or Xcode 16+.
+You need Node 20+ and npm. Mobile builds also need Android Studio (SDK 35+) or Xcode 16+.
 
 ```bash
 npm install
 npm run dev          # http://localhost:5173, also on your LAN for phones
 npm test             # unit tests (vitest)
+npm run lint         # ESLint
 npm run build        # type-check + production build into dist/
 npm run preview      # serve the production build
 npm run e2e          # after build: headless end-to-end run, artifacts in e2e-output/
+npm run mobile:android   # build, create android/, patch permissions, open Android Studio
+npm run mobile:ios       # same for iOS (macOS only); set your signing team in Xcode
 ```
 
-**On a phone over the web:** browsers only allow GPS on `https://` or `localhost`. Either deploy `dist/` to any static HTTPS host, or tunnel the dev server (for example `npx localtunnel --port 5173`, or Chrome's `chrome://inspect` port forwarding to `localhost`).
+**On a phone over the web:** browsers only allow GPS on `https://` or `localhost`. Deploy `dist/` to any static HTTPS host, or tunnel the dev server (for example Chrome's `chrome://inspect` port forwarding). Web GPS stops when the screen locks; pocket tracking needs the native build.
 
-**Native Android:** run `npm run mobile:android`. This builds, creates `android/` on first run, adds the location, foreground-service and notification permissions, syncs, and opens Android Studio. Press ▶ to run on a device.
+### Google Drive (optional, web build)
 
-**Native iOS (macOS):** run `npm run mobile:ios`. It adds the location usage strings and the `location` background mode, then opens Xcode. Set your signing team and run.
+1. In Google Cloud Console, create a project and enable the **Google Drive API**.
+2. Configure the OAuth consent screen (External, testing mode is fine for personal use; add your Google account as a test user). Add the scope `.../auth/drive.file`.
+3. Create an **OAuth client ID** of type *Web application*. Under *Authorised JavaScript origins*, add every origin you serve Stride from (for example `http://localhost:5173` and your HTTPS host).
+4. Copy `.env.example` to `.env.local` and set `VITE_GOOGLE_CLIENT_ID`. Rebuild.
 
-Use `--no-open` (for example `node scripts/mobile.mjs android --no-open`) to skip opening the IDE.
-
----
-
-## 6. Verification steps
-
-1. **GPS recording (real).** Open **Record** on a phone, allow location, and wait for the green `GPS ±N m` pill. Tap **Start walk** and walk. Time, distance and pace update live, and the route draws behind the blue dot. Pause and resume, then tap **Finish → Save walk**. You land on the saved walk.
-2. **GPS recording (desk).** On **Record**, tap **Test with simulator** (under Start walk). Choose 2 km at 30× and start. The walk runs in about a minute with realistic noise and occasional glitches; glitches are dropped by the filter. When "Simulated route complete" appears, tap **Finish → Save walk**. Recorded distance should be within about 5% of 2 km. Reloading mid-walk shows an "Unfinished walk" card on Today and on Record (Start is hidden until you resume, save or discard it, so a new walk can never overwrite it).
-3. **Map display.** On the walk page, the route is coloured by pace (green is fast, red is slow) on 3D terrain. Switch map styles with the swatches. Drag over the elevation chart and a marker follows on the map. Check splits, stats and PR badges.
-4. **3D flyover.** Tap **Play 3D flyover · Create Status**. The 9:16 preview plays: an overview swoops down to the start, the camera chases the marker as the path draws, live stats and the elevation cursor advance, then the camera pulls back to an orbit. Scrub with the slider and change template, colours, style and exaggeration live.
-5. **WhatsApp export.** Tap **Image (JPEG)**, then **Video (MP4)**. The progress bar shows frames and ETA. The result card shows `1080×1920 · 15s · H.264 · N MB`. On a phone, **Share to WhatsApp** opens the share sheet; choose WhatsApp → *My status*. On desktop it downloads the file. To check a file: `ffprobe status.mp4` should report `h264`, `1080x1920`, `30 fps`, and a size under 16 MB.
-6. **Persistence.** Reload the app, or kill and reopen it. Walks, routes, goals and studio preferences are still there. Settings → Export backup gives a JSON file of everything.
-7. **Routes.** In **Routes → Plan**, tap 3+ points; the route snaps to footpaths. Toggle loop, see the elevation profile, and save. **Routes → Discover** at 5 km gives three loops. Save one, then **Walk it** to follow it on Record (dashed blue line); the simulator can walk it too.
-8. **Automated:** run `npm run build && npm run e2e`.
-
-### What was verified in this build environment
-
-| Check | Result |
-|---|---|
-| `npm test` | **28/28 unit tests pass.** They cover the GPS-filter accuracy budgets (≈1% error on a straight walk, ≈3% on a winding loop, <30 m drift over 5 min standing still with ±4 m noise) and flyover camera smoothness: <6° bearing change per frame, continuity at phase boundaries, and <3 m camera-altitude change per frame. |
-| `npm run build` | Type-check and production build succeed. |
-| `npm run e2e` (headless Chromium, software WebGL) | **All checks pass.** Steps: mocked web geolocation recording; a 30× simulated 1.6 km walk recorded as 1.65 km; activity page with pace-coloured 3D route, splits and DEM elevation; studio flyover; JPEG export **720×1280 JPEG**; MP4 export **H.264, 720×1280, 30 fps, 300 frames, 10.0 s, 5.8 MB, MP4 container** (checked with `ffprobe`); PRs computed; history persists across reload; route planned and saved. |
-| Video frame check | The brightness of all 300 frames was analysed. An early build flickered during the intro and outro because MapLibre's terrain-clamped camera altitude flipped between 0 m and the real altitude. The camera altitude is now driven from the DEM profile. The final export has **0 frame-to-frame brightness jumps**, and its first frame is not blank. |
-| Persistence | 9 demo walks survive a reload and a fresh page (app restart). PRs and trends recompute correctly. |
-| `node scripts/mobile.mjs android --no-open` | Generates `android/` with all 3 native plugins, patches permissions (idempotent on re-run), and syncs. |
-
-**Not verified here:**
-- **Basemap tiles and routing.** The container's network allowed only the AWS DEM host, so OpenFreeMap, CARTO, Esri and OSRM were unreachable. The e2e run used the automatic **Relief** fallback style and straight-line routing.
-- **Native builds.** Building an APK or IPA and running on a device need Android Studio or Xcode.
-- **Export speed on real hardware.** Under CPU-emulated WebGL, a 10 s 720p export took ~41 min. Per-frame profiling showed ~8 s of each frame was GPU raster work (tile waits were ~0.3 s), which real GPUs do in milliseconds. The app logs `[export] … avg ms` per stage in the console, so you can measure on your phone.
+The client ID is public and safe to ship in the bundle; there is no client secret. Without it the Drive buttons are hidden. The native apps don't use it: Google blocks sign-in inside WebViews, so they save to Drive through the share sheet.
 
 ---
 
-## 7. Assumptions and open questions
+## Config
 
-**Assumptions**
-- **Free tile providers are fine for a personal prototype.** OpenFreeMap (free, no key), CARTO basemaps (free for non-commercial and low volume), Esri World Imagery (attribution required; check the terms before any public or commercial use), and the AWS Terrain Tiles open dataset. The attribution text is drawn into every exported image and video.
-- **The public FOSSGIS OSRM foot router** is acceptable for occasional planning requests; it has a fair-use policy. Self-host or use a commercial router (GraphHopper, Valhalla, Stadia) for production by setting `VITE_ROUTING_URL`.
-- **WhatsApp Status format:** 9:16 at 1080×1920, H.264 in MP4, no audio, under 60 s (we cap at 30 s), and **under 16 MB** so WhatsApp doesn't trim or heavily re-encode it. Key content stays clear of the top ~10% (WhatsApp progress bars) and the bottom ~10% (reply bar).
-- **Elevation comes from the DEM**, not GPS altitude. The browser often has no altitude, and phone barometers aren't reachable from the web. Elevation is sampled once at save time at zoom 14 (~10 m/px), so profiles match the 3D terrain exactly. If offline, it falls back to GPS altitude when available.
-- **Steps and calories are estimates** from distance ÷ stride and walking MET × weight. There is no pedometer or health-platform integration.
-- **Web recording works only while the page is visible.** This is a browser restriction, mitigated with a wake lock and a warning. Pocket and screen-off tracking needs the native build.
-- Pace colouring is relative to each walk's own 10th–90th percentile pace, not to absolute thresholds.
-- **Mixed journeys are split by speed alone** (sustained over ±30 s of moving time): under 8.6 km/h is walking, up to 18 km/h running, above that a vehicle. Stretches shorter than a minute are merged into their neighbour, and stops keep the mode they happen in (waiting at a bus stop is walking; a bus at a stop is still the bus). A bus crawling in heavy traffic for minutes can read as walking, and a bike counts as a vehicle. In a mixed activity, `stats.distanceM`, `movingS`, pace, splits, best efforts, steps, kcal and elevation gain cover the on-foot stretches only; the whole trip is in `stats.journey`. The 3D flyover shows trip totals. A timed GPX import that contains a vehicle stretch is imported as a mixed journey.
+| Setting | Where | Default | Effect |
+|---|---|---|---|
+| `VITE_GOOGLE_CLIENT_ID` | `.env.local` (build time) | empty | Shows "Save to Google Drive" and "Back up to Google Drive" on the web build |
+| `VITE_ROUTING_URL` | `.env.local` (build time) | FOSSGIS OSRM foot | Self-hosted OSRM-compatible router for route planning |
+| GPS accuracy threshold | Settings → Recording | ±35 m | Fixes reported worse than this are ignored |
+| Keep screen on | Settings → Recording | on (web), off (native) | Wake lock while recording |
+| Units, weight, stride | Settings | km, 70 kg, 0.75 m | Splits, calories, steps; changing them recomputes every walk |
 
-**Open questions and technical decisions**
-1. **H.264 availability.** All mainstream Chrome, Edge, Safari and Android WebView builds have a WebCodecs H.264 encoder. Some Linux Chromium builds don't; the app then exports VP9-in-MP4 and warns that WhatsApp may reject it. Should we add an ffmpeg.wasm or native (MediaCodec / AVFoundation) encoder fallback?
-2. **Offline maps.** Tiles are not cached by the service worker (size and provider terms). Do we want downloadable offline regions, for example PMTiles?
-3. **Background GPS on iOS.** The plugin keeps tracking in the background, but iOS may still suspend apps under memory pressure. Is a fully native Swift tracker worth it?
-4. **Audio and music** in exported videos (licensing), and audio cues per km while recording.
-5. **Health platforms.** Should we write walks to Apple Health and Google Health Connect, and read real step counts from them?
-6. **Cloud backup or sync** (still private, no social features)? Currently there is a manual JSON export and import.
-7. **Export speed on phones is unmeasured.** Export renders every frame at full resolution and waits for tiles, so it is roughly proportional to GPU speed × frames. 720p is offered as the fast option. If mid-range phones turn out too slow, the next steps are 24 fps or reusing tiles across frames.
-8. **Walks saved offline.** A walk recorded with no DEM elevation gets elevation fetched when its studio opens. If that's also offline, the flyover camera uses a fixed 0 m centre altitude: stable, but low over high terrain.
+| Tuning constant | File | Value | Meaning |
+|---|---|---|---|
+| `MAX_WALK_SPEED_MPS` | `lib/stats.ts` | 4 m/s | Faster than this is not walking (jump or ride) |
+| `SUSTAINED_WINDOW_S` | `lib/stats.ts` | 20 s | Window for the sustained-speed rule |
+| `MAX_GAP_S` | `lib/stats.ts` | 60 s | Longer silences are signal gaps |
+| `DEFAULT_FILTER` | `lib/gpsFilter.ts` | see file | Accuracy gates, Kalman noise, glitch confirmation, gap length |
+
+---
+
+## Notes and caveats
+
+- **Steps and calories are estimates** (distance ÷ stride, walking MET × weight). There is no pedometer or health-platform integration yet.
+- **Elevation comes from the DEM** (AWS Terrarium tiles at zoom 14), so profiles match the 3D terrain. Offline, it falls back to GPS altitude and is filled in later.
+- **Online services** see the area you look at, never your walks: OpenFreeMap, CARTO and Esri tiles, AWS terrain, and the OSRM router (which receives your waypoints). Google Drive receives only files you choose to save there.
+- **Walking only:** running and rides are not tracked. If you run or ride with the recording on, that stretch shows on the map but adds nothing to the stats. Up to ~15 s at the start of a ride can still count, and ~20 s of walking right after a one-way GPS jump may not.
+- **Tile licensing:** check Esri World Imagery and CARTO terms before any public or commercial use.
+- **Verification status, open bugs and the real-device test plan** are tracked in [`docs/REVIEW.md`](docs/REVIEW.md).
+- **Next:** offline map packs, a native H.264 fallback encoder, Health Connect / HealthKit steps, audio cues per km.
+
+---
+
+## License
+
+No license has been chosen yet, so default copyright applies. The owner will add a `LICENSE` file.
+
+## Author
+
+**Neo Malesa** — [n30dyn4m1c](https://github.com/n30dyn4m1c)

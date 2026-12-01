@@ -12,12 +12,12 @@
  *   page is hidden on most mobile browsers; native builds don't need it).
  */
 import { useSyncExternalStore } from 'react';
-import { GpsFilter, filterOptionsFor, type RawFix } from '../lib/gpsFilter';
+import { GpsFilter, type RawFix } from '../lib/gpsFilter';
 import { haversine, type LngLat } from '../lib/geo';
-import { liveMode, segmentContribution, trackTotals } from '../lib/stats';
+import { WalkSegments, trackTotals } from '../lib/stats';
 import { db, getSettings, requestPersistentStorage } from '../db/db';
 import { buildAndSaveActivity } from '../lib/activityBuilder';
-import type { ActivitySource, RecordingDraft, TrackingMode, TrackPoint, TravelMode } from '../types';
+import type { ActivitySource, RecordingDraft, TrackPoint } from '../types';
 import { createRealProvider, SimulatedProvider, type LocationProvider, type ProviderError } from './providers';
 import { logError, logWarn } from '../lib/diagnostics';
 
@@ -26,12 +26,6 @@ export type RecorderStatus = 'idle' | 'acquiring' | 'recording' | 'paused' | 'sa
 export interface RecorderState {
   status: RecorderStatus;
   source: ActivitySource;
-  /** 'walk' or a 'mixed' journey (walk, run, bus…). */
-  mode: TrackingMode;
-  /** Mixed journeys: what the user seems to be doing right now (null while still). */
-  travelMode: TravelMode | null;
-  /** Speed over the last ~40 s of movement, m/s. */
-  currentSpeedMps: number;
   startedAt: number | null;
   points: TrackPoint[];
   pauses: [number, number][];
@@ -52,7 +46,7 @@ export interface RecorderState {
 }
 
 const initial: RecorderState = {
-  status: 'idle', source: 'gps', mode: 'walk', travelMode: null, currentSpeedMps: 0, startedAt: null, points: [], pauses: [], pausedAt: null,
+  status: 'idle', source: 'gps', startedAt: null, points: [], pauses: [], pausedAt: null,
   lastFix: null, distanceM: 0, movingS: 0, currentPace: 0, now: Date.now(), error: null, rejected: 0, autoPaused: false, draftError: false,
 };
 
@@ -63,12 +57,13 @@ class Recorder {
   private listeners = new Set<() => void>();
   private provider: LocationProvider | null = null;
   private filter = new GpsFilter();
+  /** Distance rule (pauses, GPS jumps, rides); the same one computeStats applies on save. */
+  private segments = new WalkSegments();
   private ticker: ReturnType<typeof setInterval> | null = null;
   private lastDraftSave = 0;
   private wakeLock: WakeLockSentinel | null = null;
   /** Bumped by every acquire/stop so a slow, superseded acquire() can't leave a GPS watcher running. */
   private generation = 0;
-  private maxAccuracyM: number | undefined;
 
   getState = () => this.state;
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => this.listeners.delete(fn); };
@@ -82,19 +77,17 @@ class Recorder {
   }
 
   /** Start the GPS (without recording) so the user sees their position & signal first. */
-  async acquire(opts: { simulatePath?: LngLat[]; speedup?: number; routeId?: string; mode?: TrackingMode; speedAt?: (d: number) => number } = {}) {
+  async acquire(opts: { simulatePath?: LngLat[]; speedup?: number; routeId?: string } = {}) {
     // Take a token BEFORE awaiting anything: any later acquire/stop supersedes this one.
     const gen = ++this.generation;
     await this.teardownProvider();
     const settings = await getSettings();
     if (gen !== this.generation) return; // superseded while loading settings
-    this.maxAccuracyM = settings.maxAccuracyM;
-    const mode = opts.mode ?? 'walk';
-    this.filter = new GpsFilter(filterOptionsFor(mode, settings.maxAccuracyM));
-    const provider = opts.simulatePath ? new SimulatedProvider(opts.simulatePath, opts.speedup ?? 10, undefined, opts.speedAt) : createRealProvider();
+    this.filter = new GpsFilter({ maxAccuracyM: settings.maxAccuracyM });
+    const provider = opts.simulatePath ? new SimulatedProvider(opts.simulatePath, opts.speedup ?? 10) : createRealProvider();
     this.provider = provider;
     if (provider instanceof SimulatedProvider) provider.holdPosition = true;
-    this.set({ ...initial, status: 'acquiring', source: opts.simulatePath ? 'simulated' : 'gps', mode, routeId: opts.routeId, now: provider.now() });
+    this.set({ ...initial, status: 'acquiring', source: opts.simulatePath ? 'simulated' : 'gps', routeId: opts.routeId, now: provider.now() });
     await provider.start(this.onFix, (error) => {
       if (this.provider !== provider) return;
       if (this.state.error?.code !== error.code) logWarn('gps', `provider error: ${error.code}`);
@@ -104,7 +97,7 @@ class Recorder {
     this.startTicker();
   }
 
-  async start(opts: { routeId?: string; mode?: TrackingMode } = {}) {
+  async start(opts: { routeId?: string } = {}) {
     if (this.state.status === 'recording' || this.state.status === 'paused' || this.state.status === 'saving') return;
     // Never overwrite an interrupted walk's draft by starting a new one.
     if (await db.drafts.get('draft')) throw new Error(UNFINISHED_DRAFT_MESSAGE);
@@ -113,13 +106,15 @@ class Recorder {
     if (!this.provider || this.state.status !== 'acquiring') return;
     const now = this.provider!.now();
     if (this.simulated) this.simulated.holdPosition = false;
-    const mode = opts.mode ?? this.state.mode;
-    // Fresh filter tuned for the chosen mode (a walk filter would drop a bus ride as a glitch).
-    this.filter = new GpsFilter(filterOptionsFor(mode, this.maxAccuracyM));
-    this.set({ status: 'recording', mode, travelMode: null, currentSpeedMps: 0, startedAt: now, points: [], pauses: [], distanceM: 0, movingS: 0, error: null, routeId: opts.routeId ?? this.state.routeId });
-    // Seed with the current fix so the walk starts exactly where the user is.
+    this.filter.reset(false);
+    this.segments = new WalkSegments();
+    // Seed with the current fix so the walk starts exactly where the user is. The fix keeps
+    // its own timestamp (and the walk starts then): re-stamping it to "now" made every later
+    // fix whose device time was slightly behind the app clock look stale and get dropped.
     const f = this.state.lastFix;
-    if (f && now - f.t < 10_000) this.onFix({ ...f, t: now });
+    const seed = f && f.t <= now && now - f.t < 10_000 ? f : null;
+    this.set({ status: 'recording', startedAt: seed?.t ?? now, points: [], pauses: [], distanceM: 0, movingS: 0, error: null, routeId: opts.routeId ?? this.state.routeId });
+    if (seed) this.onFix(seed);
     this.requestWakeLock();
     await this.saveDraft(true);
   }
@@ -161,7 +156,7 @@ class Recorder {
     try {
       const settings = await getSettings();
       // The draft is deleted in the same transaction as the save — never before it.
-      const a = await buildAndSaveActivity(s.points, { settings, source: s.source, pauses, routeId: s.routeId, mode: s.mode, clearDraft: true });
+      const a = await buildAndSaveActivity(s.points, { settings, source: s.source, pauses, routeId: s.routeId, clearDraft: true });
       await this.stopProvider();
       this.set({ ...initial });
       void requestPersistentStorage();
@@ -190,22 +185,24 @@ class Recorder {
 
   /** Resume an interrupted recording from the persisted draft (real GPS only). */
   async resumeDraft(draft: RecordingDraft) {
-    await this.acquire({ routeId: draft.routeId, mode: draft.mode ?? 'walk' });
+    await this.acquire({ routeId: draft.routeId });
     const now = Date.now();
     const source = draft.source === 'simulated' ? 'gps' : draft.source;
     const base = { startedAt: draft.startedAt, points: draft.points, source, error: null };
     if (draft.pausedAt != null) {
       // It was paused when the app died: come back paused.
-      const t = trackTotals(draft.points, draft.pauses);
+      this.segments = new WalkSegments();
+      const t = trackTotals(draft.points, draft.pauses, this.segments);
       this.set({ ...base, status: 'paused', pauses: draft.pauses, pausedAt: draft.pausedAt, distanceM: t.distanceM, movingS: t.movingS });
     } else {
       // The time the app was dead is recorded as a pause (we don't know where the walker went).
       const last = draft.points[draft.points.length - 1]?.t ?? draft.updatedAt;
       const pauses: [number, number][] = [...draft.pauses, [last, now]];
-      const t = trackTotals(draft.points, pauses);
+      this.segments = new WalkSegments();
+      const t = trackTotals(draft.points, pauses, this.segments);
       this.set({ ...base, status: 'recording', pauses, pausedAt: null, distanceM: t.distanceM, movingS: t.movingS });
     }
-    this.set({ currentPace: this.recentPace(draft.points), ...this.motion(draft.points, this.state.pauses) });
+    this.set({ currentPace: this.recentPace(draft.points) });
     this.requestWakeLock();
     await this.saveDraft(true);
   }
@@ -216,7 +213,7 @@ class Recorder {
     const settings = await getSettings();
     const end = draft.points[draft.points.length - 1].t;
     const pauses: [number, number][] = draft.pausedAt != null ? [...draft.pauses, [draft.pausedAt, Math.max(end, draft.pausedAt)]] : draft.pauses;
-    const a = await buildAndSaveActivity(draft.points, { settings, source: draft.source, pauses, routeId: draft.routeId, mode: draft.mode, clearDraft: true });
+    const a = await buildAndSaveActivity(draft.points, { settings, source: draft.source, pauses, routeId: draft.routeId, clearDraft: true });
     void requestPersistentStorage();
     return a.id;
   }
@@ -234,11 +231,11 @@ class Recorder {
         let { distanceM, movingS } = s;
         if (prev) {
           // Same rule as the saved stats (pauses, gaps), so live == saved.
-          const c = segmentContribution(prev, res.point, s.pauses);
+          const c = this.segments.next(prev, res.point, s.pauses);
           distanceM += c.d;
           movingS += c.moving;
         }
-        Object.assign(patch, { points: pts, distanceM, movingS, currentPace: this.recentPace(pts), ...this.motion(pts, s.pauses) });
+        Object.assign(patch, { points: pts, distanceM, movingS, currentPace: this.recentPace(pts) });
       } else if (res.reason !== 'stationary') {
         patch.rejected = s.rejected + 1;
       }
@@ -246,11 +243,6 @@ class Recorder {
     this.set(patch);
     this.saveDraft();
   };
-
-  private motion(pts: TrackPoint[], pauses: [number, number][]): Pick<RecorderState, 'travelMode' | 'currentSpeedMps'> {
-    const m = liveMode(pts, pauses);
-    return { travelMode: m?.mode ?? null, currentSpeedMps: m?.speedMps ?? 0 };
-  }
 
   private recentPace(pts: TrackPoint[]): number {
     let d = 0;
@@ -270,7 +262,7 @@ class Recorder {
       // Auto-pause indicator: recording but no meaningful movement for 15 s.
       const last = s.points[s.points.length - 1];
       const autoPaused = s.status === 'recording' && !!last && now - last.t > 15_000;
-      this.set(autoPaused ? { now, autoPaused, travelMode: null, currentSpeedMps: 0 } : { now, autoPaused });
+      this.set({ now, autoPaused });
     }, 250);
   }
 
@@ -298,7 +290,7 @@ class Recorder {
     this.lastDraftSave = now;
     const draft: RecordingDraft = {
       id: 'draft', startedAt: s.startedAt ?? now, points: s.points, pauses: s.pauses, pausedAt: s.pausedAt,
-      source: s.source, routeId: s.routeId, mode: s.mode, updatedAt: now,
+      source: s.source, routeId: s.routeId, updatedAt: now,
     };
     try {
       await db.drafts.put(draft);
