@@ -77,8 +77,9 @@ The recorder and the saved stats use the same `WalkSegments` rule, so the number
 | Maps / 3D | MapLibre GL JS 5 with `raster-dem` terrain, hillshade and `color-relief` | Open source, no API key, true 3D terrain, and the route is drawn in WebGL so exported frames match the player. |
 | Tiles | OpenFreeMap, CARTO, Esri, and a self-built Relief style from AWS Terrarium DEM | No keys. Relief needs only DEM tiles and is the automatic fallback. |
 | Background GPS | `@capacitor-community/background-geolocation` | Android foreground service and iOS background location, so tracking works with the screen off. |
-| Video | Frame-by-frame render → WebCodecs `VideoEncoder` → `mp4-muxer` | Deterministic 30 fps 1080×1920 MP4 on any device speed; WhatsApp accepts it. |
+| Video | Frame-by-frame render → WebCodecs `VideoEncoder` → Mediabunny MP4 muxer | Deterministic 30 fps 1080×1920 MP4 on any device speed; WhatsApp accepts it. |
 | Storage | IndexedDB via Dexie | Local-first and offline; tracks are stored apart from summaries so lists stay fast. |
+| Routing | OSRM `foot` profile (FOSSGIS public instance), straight-line fallback | No key; set `VITE_ROUTING_URL` to self-host. |
 | Cloud copy | Google Drive REST API with Google Identity Services, `drive.file` scope | User-initiated, no server and no client secret; Stride sees only files it created. |
 
 ### Data model
@@ -114,18 +115,20 @@ src/
   lib/elevation.ts         Terrarium DEM sampling
   lib/activityBuilder.ts   points → cleaned, DEM-corrected stats → saved walk; imports; demo seeding
   lib/routing.ts           OSRM foot routing, loop generator, fallback
+  lib/diagnostics.ts       on-device error log (no locations) for Settings → Copy diagnostics
   lib/geo.ts, mapStyles.ts, mapLayers.ts, format.ts, demo.ts, haptics.ts, wakeLock.ts
   tracking/providers.ts    Web / Native / Simulated location providers
   tracking/recorder.ts     recording state machine + React hook
   flyover/plan.ts          camera timeline, bearing smoothing, live stats
   flyover/scene.ts         MapLibre layers and per-frame camera
   media/overlay.ts         canvas overlay shared by preview, MP4 and JPEG
-  media/videoExport.ts     WebCodecs + mp4-muxer pipeline
+  media/videoExport.ts     WebCodecs + Mediabunny pipeline
   media/walkExport.ts      walk files, CSV log and Google Drive uploads
   media/share.ts           native share sheet, Web Share, download
   components/, pages/      UI
 scripts/e2e.mjs            Playwright end-to-end check (records, exports, ffprobe-validates)
 scripts/mobile.mjs         one-command Capacitor setup with permission patching
+eslint.config.js           ESLint (typescript-eslint, react-hooks), run in CI
 docs/REVIEW.md             code review and fix tracker, GPS jump review, device test plan
 .env.example               optional build settings (Google Drive client ID, routing URL)
 ```
@@ -142,6 +145,7 @@ You need Node 20+ and npm. Mobile builds also need Android Studio (SDK 35+) or X
 npm install
 npm run dev          # http://localhost:5173, also on your LAN for phones
 npm test             # unit tests (vitest)
+npm run lint         # ESLint
 npm run build        # type-check + production build into dist/
 npm run preview      # serve the production build
 npm run e2e          # after build: headless end-to-end run, artifacts in e2e-output/

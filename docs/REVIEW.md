@@ -9,7 +9,8 @@ Each item has a status so work can continue across sessions.
 - **First fix round:** PR #5, merged as `4182674`.
 - **Second fix round:** action-plan steps 1–4 (M2, M3, M4, M8, M9, M10, the accessibility batch and the recording UX).
 - **Third fix round:** action-plan step 5 (M7, M6), plus GPX dedupe and the split-pace guard.
-- **Fourth round (walking only):** mixed journeys (run / vehicle) removed; [GPS jump review](#gps-jump-review) with fixes G1–G7; walk records (`.walk.json`, GPX with pause segments, CSV log) and opt-in Google Drive saving.
+- **Fourth fix round:** action-plan step 6 (T6 ESLint, T5 diagnostics log, T7 Mediabunny migration and `maplibre-gl` pin).
+- **Fifth round (walking only):** mixed journeys (run / vehicle) removed; [GPS jump review](#gps-jump-review) with fixes G1–G7; walk records (`.walk.json`, GPX with pause segments, CSV log) and opt-in Google Drive saving.
 - **How to continue:** pick the next ⬜ item from the [action plan](#action-plan) and change its status here in the same PR as the fix.
 
 ---
@@ -24,7 +25,7 @@ The weak spots were where the layers meet (recorder ↔ stats, recording ↔ sto
 
 ## GPS jump review
 
-Round 4 reviewed every path a fix takes: provider → `GpsFilter` → recorder → `stats` → saved walk. The filter itself was already sound against one-off spikes, short bursts, coarse first fixes and signal gaps (its tests still pass unchanged). The jumps that remained came from what a forward-only filter cannot know, and from how its output was counted.
+Round 5 reviewed every path a fix takes: provider → `GpsFilter` → recorder → `stats` → saved walk. The filter itself was already sound against one-off spikes, short bursts, coarse first fixes and signal gaps (its tests still pass unchanged). The jumps that remained came from what a forward-only filter cannot know, and from how its output was counted.
 
 ### Root causes and fixes
 
@@ -100,7 +101,7 @@ The pipeline test (`src/lib/pipeline.test.ts`) feeds synthetic walks through fil
 | M2 | **"Default map" setting is ignored.** `useState(settings.defaultMapStyle)` captures `DEFAULT_SETTINGS` before the live query resolves. | `Record.tsx`, `Activity.tsx`, `Routes.tsx` | Adopt the setting once it loads, like Studio's `hydrated` ref, or load settings before the first render. | ✅ `useMapStyle(settings)` in `ui.tsx` adopts the saved default once loaded, unless the user already picked a style. |
 | M3 | **Studio `patch()` writes settings from inside a `setCfg` updater**, on every slider `input` event. | `Studio.tsx` | Debounce the save (~300 ms) outside the updater. `updateSettings` is already transactional. | ✅ Debounced 300 ms outside the updater; a pending save is flushed when leaving Studio. |
 | M4 | **Routes page redraws the map on every render**, including each keystroke in the name field. `useEffect(() => draw(...))` has no dependency array. | `Routes.tsx` | Add real dependencies. | ✅ |
-| M5 | **Map fallback is incomplete:** it only triggers before the style loads; Relief is blank offline; `styleReady()` reads the private `style._loaded`. | `MapView.tsx`, `mapStyles.ts` | Handle later tile errors; show an "offline, recording unaffected" hint; pin `maplibre-gl` to `~5.24`. | ⬜ |
+| M5 | **Map fallback is incomplete:** it only triggers before the style loads; Relief is blank offline; `styleReady()` reads the private `style._loaded`. | `MapView.tsx`, `mapStyles.ts` | Handle later tile errors; show an "offline, recording unaffected" hint; pin `maplibre-gl` to `~5.24`. | 🟡 `maplibre-gl` is pinned to `~5.24.1` (round 4). Tile-error handling and the offline hint are still open. |
 | M6 | **Service worker:** fixed cache name means old chunks pile up; nothing is precached, so the lazy Studio chunk fails offline. | `public/sw.js` | Build-time precache manifest (e.g. `vite-plugin-pwa` / Workbox `injectManifest`) with a hashed cache name. | ✅ A small build plugin (`precacheManifest` in `vite.config.ts`, no new dependency) writes every `dist/` file and a content hash into `sw.js`. Each deploy gets its own `stride-shell-<hash>` cache; old ones are deleted on activate. Offline navigations get the cached shell; HTML responses for missing files are never cached. A `vite:preloadError` handler in `main.tsx` reloads once when an open tab asks for a chunk from an older deploy. |
 | M7 | **Backup import isn't validated**; a malformed file crashes pages later. | `db.ts` `importBackup` | Check version and shape; only import tracks for activities that exist. | ✅ `parseBackup()` in `src/db/backup.ts` rejects non-JSON, non-Stride, unknown and newer versions with a clear message; skips malformed records; keeps only well-typed settings (enums checked) and never imports `statsVersion` or `lastBackupAt`. A walk is imported only with a valid track (in the file or already on the device); orphan tracks are dropped. Walks from an older `STATS_VERSION` are recomputed. The toast reports skipped records. Tests in `src/db/backup.test.ts`. |
 | M8 | **Demo and simulated walks count toward PRs, goals and streaks**; there is no way to remove only demo walks. | `records.ts`, `Home.tsx`, `Settings.tsx` | Exclude `demo`/`simulated` sources by default; add a "Remove demo walks" button. | ✅ `countedWalks()` drops demo and simulated walks from records, goals, streaks and totals once a real walk exists (until then they stand in, so demo data still shows). Progress says how many were left out. Settings has "Remove demo walks". |
@@ -130,9 +131,9 @@ The pipeline test (`src/lib/pipeline.test.ts`) feeds synthetic walks through fil
 | T2 | Tests in CI | Add `npm run e2e` to CI. It works headless but needs tile hosts reachable; it is very slow when they're blocked. | ⬜ |
 | T3 | Write path | Save + draft delete is transactional; `recomputeAllActivities` uses one transaction. | ✅ |
 | T4 | Schema evolution | `STATS_VERSION` / `migrateStats` added; backups carry `BACKUP_VERSION` and newer files are refused (M7). | ✅ |
-| T5 | Diagnostics | Many `catch {}` blocks hide failures. Add a small IndexedDB log ring buffer and a "Copy diagnostics" button in Settings, for device testing. | ⬜ |
-| T6 | Lint | There's no ESLint config, although `eslint-disable` comments exist. Add `eslint` with `react-hooks`; it would catch M2, M4 and stale closures. | ⬜ |
-| T7 | Dependencies | `mp4-muxer` is deprecated (migrate to `mediabunny`). Pin `maplibre-gl` to `~5.24` (see M5). | ⬜ |
+| T5 | Diagnostics | Many `catch {}` blocks hide failures. Add a small IndexedDB log ring buffer and a "Copy diagnostics" button in Settings, for device testing. | ✅ `src/lib/diagnostics.ts`: a 300-entry ring buffer in its own `stride-logs` IndexedDB (a logging failure can't touch walks), plus global `error` / `unhandledrejection` handlers. Logged: save and draft failures, GPS provider errors (once per change), wake-lock refusals, terrain-tile and routing fallbacks, elevation backfill, Studio settings save, image/video export failures, SW registration, stats migration. No coordinates, tile indices or walk names are logged. Settings → Diagnostics has Copy diagnostics (clipboard, or a .txt via `saveBlob` when there is no clipboard) and Clear log. The footer shows the build (`version+commit`). Tests in `src/lib/diagnostics.test.ts`. |
+| T6 | Lint | There's no ESLint config, although `eslint-disable` comments exist. Add `eslint` with `react-hooks`; it would catch M2, M4 and stale closures. | ✅ `eslint.config.js` (flat config: `@eslint/js`, `typescript-eslint`, `react-hooks` with `rules-of-hooks` and `exhaustive-deps` as errors). `npm run lint` runs in CI before the unit tests. Fixes it found: Activity and Record map draw functions are now `useCallback`s with real dependencies (changing the route colour now redraws), `any` removed from backup parsing, `main.tsx` and `vite.config.ts` (now `vitest/config`'s `defineConfig`). |
+| T7 | Dependencies | `mp4-muxer` is deprecated (migrate to `mediabunny`). Pin `maplibre-gl` to `~5.24` (see M5). | ✅ `videoExport.ts` keeps its own `VideoEncoder` (codec probing, back-pressure, re-encode pass) and muxes through Mediabunny's `EncodedVideoPacketSource` into a fast-start `Mp4OutputFormat`; adds are chained so packets stay in decode order, and a failed pass cancels the output. `maplibre-gl` pinned to `~5.24.1`. |
 | T8 | Platform layer | Platform checks are scattered (`isNative()`, `Capacitor.isNativePlatform()`, `window.Capacitor`). Create one `platform.ts` (saveFile, shareFile, keepAwake, openSettings). `saveBlob` and `keepAwake` are a start. | 🟡 |
 | T9 | Performance | The recorder ticker re-renders the whole Record page 4×/s. `drawLive` re-uploads the full path on every fix. Split `now` into its own store; append to the GeoJSON source in batches. | ⬜ |
 | T10 | Tile licensing | Check Esri World Imagery and CARTO terms before any public release. | ⬜ |
@@ -195,8 +196,9 @@ Next suggested order (all ⬜ items above):
 3. ~~M8 demo exclusion + "Remove demo walks"; M9 privacy note; M10 CI branch gating.~~ Done.
 4. ~~Recording UX: GPS-denied card, hold-to-finish, recording pill, route remaining / off-route.~~ Done (Discard Undo toast still partial).
 5. ~~M7 import validation; M6 precaching service worker.~~ Done, plus GPX dedupe and the split-pace guard.
-6. T6 ESLint; T5 diagnostics log; T7 Mediabunny migration.
-7. Studio sticky export bar and remaining polish.
+6. ~~T6 ESLint; T5 diagnostics log; T7 Mediabunny migration.~~ Done, plus the `maplibre-gl` pin.
+7. M5 map tile errors and offline hint; T9 recorder re-render / `drawLive` batching.
+8. Studio sticky export bar and remaining polish.
 
 ---
 
@@ -219,7 +221,8 @@ Next suggested order (all ⬜ items above):
 
 - Round 2 recording smoke test (headless Chromium): denied-location card with Try again; signal meter; following a planned route shows "to go" and an "Off route" warning after moving 300 m away; a tap on Finish only hints, a 1 s hold opens it; the recording pill shows on History and leads back to Record; Discard needs two taps. The e2e `finishWalk` now opens Finish with the keyboard.
 
-- Round 4: `npm test` passes (72 tests: pipeline sweep, jump/ride/excursion stats, recorder clock lag, walk records, CSV, GPX export, legacy mixed-journey migration, Drive client against a fake Drive). `npm run build` passes. Browser check of the built app with a test Drive client ID and Google sign-in and Drive mocked (headless Chromium): Drive backup uploads the backup JSON and CSV log; "Save to Google Drive" uploads the GPX and `.walk.json`; both files download; re-importing the record finds the existing walk, and after deleting it restores it; a two-segment GPX import restores one pause; the Record screen shows only "Start walk"; no page errors. The full `npm run e2e` was not re-run (the video export takes ~1 h here).
+- Round 4: `npm run lint` clean; `npm test` passes (63 tests, including the diagnostics ring buffer and report format); `npm run build` passes. Mediabunny pipeline checked in headless Chromium with the same encoder → muxer code: H.264 (`avc1.42c01f`), 720×1280, 60 frames, exactly 2.0 s, and Mediabunny reads the file back. Settings smoke test on the built app: an unhandled rejection is logged and Copy diagnostics puts the report on the clipboard. The full `npm run e2e` (~1 h video export here) was not re-run.
+- Round 5: `npm run lint` clean; `npm test` passes (76 tests: pipeline sweep, jump/ride/excursion stats, recorder clock lag, walk records, CSV, GPX export, legacy mixed-journey migration, Drive client against a fake Drive). `npm run build` passes. Browser check of the built app with a test Drive client ID and Google sign-in and Drive mocked (headless Chromium): Drive backup uploads the backup JSON and CSV log; "Save to Google Drive" uploads the GPX and `.walk.json`; both files download; re-importing the record finds the existing walk, and after deleting it restores it; a two-segment GPX import restores one pause; the Record screen shows only "Start walk"; no page errors. The full `npm run e2e` was not re-run (the video export takes ~1 h here).
 
 ### Needs a real device
 1. Native share-sheet save of backup, GPX and MP4 on Android and iOS, including the chunked `appendFile` writes on Android.
@@ -227,6 +230,8 @@ Next suggested order (all ⬜ items above):
 3. iOS: background-geolocation callbacks reaching WKWebView JS while locked; WebCodecs H.264 encoding in the Capacitor WKWebView; memory during a 1080p export.
 4. MP4 re-encode path on a phone whose hardware encoder overshoots the bitrate. Confirm the output is under 16 MB and posts to WhatsApp Status unchanged.
 5. Wake lock during a long 1080p export.
+9. A full Studio MP4 export with the Mediabunny muxer posted to WhatsApp Status (round 4 verified the muxer only in headless Chromium).
+10. Copy diagnostics in the native WebView: clipboard access, or the .txt fallback through the share sheet.
 6. Finishing a walk offline (airplane mode): saves quickly; elevation fills in later when online.
 7. Safari on iOS without home-screen install: storage protection status.
 8. Hold-to-finish with a gloved or wet finger, and the off-route vibration, on a real walk. Check that 40 m is a sensible off-route threshold in town.
@@ -241,4 +246,4 @@ Next suggested order (all ⬜ items above):
 - **Gap policy:** implemented as "count the distance, credit time at the slowest moving speed". Change this if you'd rather exclude gap distance entirely.
 - M8 is implemented as "demo/simulated walks count only until the first real walk". Say if you'd rather they never count.
 - Is the web/PWA build a real target for pocket tracking, or a demo? This decides how much effort goes into the web lock-screen UX.
-- Round 4 open points (walking-only thresholds, legacy mixed journeys, Drive behaviour, licence) are listed in the round-4 pull request.
+- Round 5 open points (walking-only thresholds, legacy mixed journeys, Drive behaviour, licence) are listed in the round-5 pull request.
