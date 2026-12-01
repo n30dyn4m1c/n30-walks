@@ -4,6 +4,8 @@
   "version": "0.1.0",
   "type": "module",
   "description": "React PWA and Capacitor app for recording walks: filtered GPS, 3D terrain flyovers, GPX and Google Drive export",
+  "license": "MIT",
+  "author": "Neo Malesa",
   "scripts": {
     "dev": "vite --host",
     "build": "tsc -b && vite build",
