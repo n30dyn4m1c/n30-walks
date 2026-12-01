@@ -155,6 +155,25 @@ npm run mobile:ios       # same for iOS (macOS only); set your signing team in X
 
 **On a phone over the web:** browsers only allow GPS on `https://` or `localhost`. Deploy `dist/` to any static HTTPS host, or tunnel the dev server (for example Chrome's `chrome://inspect` port forwarding). Web GPS stops when the screen locks; pocket tracking needs the native build.
 
+### Android APK from CI
+
+Every push to `main` publishes `Stride.apk` on the `apk-latest` release. For a new APK to install over the old one (keeping your walks), every build must be signed with the same key. Add two repository secrets under Settings → Secrets and variables → Actions:
+
+| Secret | Value |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | The keystore file, base64-encoded (`base64 -w0 stride.keystore`) |
+| `ANDROID_KEYSTORE_PASSWORD` | Its password |
+| `ANDROID_KEY_ALIAS` (optional) | Key alias; default `stride` |
+| `ANDROID_KEY_PASSWORD` (optional) | Key password; default: the keystore password |
+
+To make a key:
+
+```bash
+keytool -genkeypair -keystore stride.keystore -storetype PKCS12 -alias stride -keyalg RSA -keysize 4096 -validity 36500 -dname CN=Stride
+```
+
+Keep a copy of it: if you lose it, the next update needs an uninstall. Without these secrets, CI signs each build with a new throwaway key and Android refuses the update.
+
 ### Google Drive (optional, web build)
 
 1. In Google Cloud Console, create a project and enable the **Google Drive API**.
