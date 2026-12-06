@@ -1,4 +1,4 @@
-# CLAUDE.md
+# AGENTS.md
 
 Stride: a personal, walking-only GPS tracker. React 19 + TypeScript + Vite PWA, wrapped by Capacitor 8 for Android/iOS. Local-first: all data lives in IndexedDB (Dexie). There is no backend, account or server. The repo is `n30-walks`; the product, app id (`com.n30.stride`), DB name and file formats are all "Stride".
 
