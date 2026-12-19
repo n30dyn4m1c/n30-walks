@@ -45,7 +45,11 @@ export function RecordPage() {
   const nav = useNavigate();
   const toast = useToast();
   const routes = useLiveQuery(() => db.routes.orderBy('updatedAt').reverse().toArray(), []);
-  const draft = useLiveQuery(() => db.drafts.get('draft'), []);
+  // An unfinished draft matters only before a walk starts. While recording, the
+  // recorder rewrites the draft every 5 s: watching it would re-read the whole
+  // track and re-render this page each time, for a value that isn't shown.
+  const watchDraft = rec.status === 'idle' || rec.status === 'acquiring';
+  const draft = useLiveQuery(() => (watchDraft ? db.drafts.get('draft') : undefined), [watchDraft]);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const [styleId, setStyleId] = useMapStyle(settings);
   const [follow, setFollow] = useState(true);
@@ -79,26 +83,28 @@ export function RecordPage() {
 
   const fix = rec.lastFix;
   const here: LngLat | null = fix ? [fix.lon, fix.lat] : null;
-  const path = useMemo(() => rec.points.map((p) => [p.lon, p.lat] as LngLat), [rec.points]);
-
-  // Draw live path + position.
-  // Reads the recorder directly, so it always draws the latest fix; `path` and
-  // `fix` below are only the triggers.
+  // Draw the live path and position. Both read the recorder directly, so they
+  // always draw the latest state; `rec.points` and `fix` below are only the
+  // triggers. The whole line is re-uploaded only when the track grows (about
+  // every 7 m), not on every fix: standing still still delivers ~1 fix/s.
   const routeColor = settings.overlay.routeColor;
-  const drawLive = useCallback((map: maplibregl.Map) => {
+  const drawLine = useCallback((map: maplibregl.Map) => {
     if (!styleReady(map)) return;
-    const s = recorder.getState();
-    addRouteLayers(map, 'live', s.points.map((p) => [p.lon, p.lat]), { color: routeColor, width: 5 });
-    const f = s.lastFix;
-    setUserPosition(map, f ? [f.lon, f.lat] : null, f?.acc ?? 10);
+    addRouteLayers(map, 'live', recorder.getState().points.map((p) => [p.lon, p.lat]), { color: routeColor, width: 5 });
   }, [routeColor]);
+  const drawPosition = useCallback((map: maplibregl.Map) => {
+    if (!styleReady(map)) return;
+    const f = recorder.getState().lastFix;
+    setUserPosition(map, f ? [f.lon, f.lat] : null, f?.acc ?? 10);
+  }, []);
   const drawPlanned = useCallback((map: maplibregl.Map) => {
     if (!styleReady(map)) return;
     if (plannedRoute) addRouteLayers(map, 'planned', plannedRoute.geometry, { color: '#4ea1ff', width: 4, dashed: true, beforeId: map.getLayer('live-casing') ? 'live-casing' : undefined });
     else if (map.getSource('planned')) setData(map, 'planned', lineFeature([]));
   }, [plannedRoute]);
 
-  useEffect(() => { if (mapRef.current) drawLive(mapRef.current); }, [drawLive, path, fix]);
+  useEffect(() => { if (mapRef.current) drawLine(mapRef.current); }, [drawLine, rec.points]);
+  useEffect(() => { if (mapRef.current) drawPosition(mapRef.current); }, [drawPosition, fix]);
   useEffect(() => { if (mapRef.current) drawPlanned(mapRef.current); }, [drawPlanned]);
 
   // Camera follow.
@@ -204,7 +210,7 @@ export function RecordPage() {
         onReady={(m) => {
           mapRef.current = m;
           m.setPadding({ top: 90, bottom: Math.round(window.innerHeight * 0.45), left: 0, right: 0 });
-          drawPlanned(m); drawLive(m);
+          drawPlanned(m); drawLine(m); drawPosition(m);
           m.on('dragstart', () => setFollow(false));
           // The first fix may have arrived before the map was ready.
           const f = recorder.getState().lastFix;

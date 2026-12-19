@@ -43,8 +43,10 @@ export function HomePage() {
   const settings = useSettings();
   const activities = useActivities();
   const goals = useLiveQuery(() => db.goals.toArray(), []);
-  const draft = useLiveQuery(() => db.drafts.get('draft'), []);
   const rec = useRecorder();
+  // Only shown when idle; don't re-read the track on every draft save while recording.
+  const idle = rec.status === 'idle';
+  const draft = useLiveQuery(() => (idle ? db.drafts.get('draft') : undefined), [idle]);
   const toast = useToast();
   const [seeding, setSeeding] = useState(false);
 

@@ -11,6 +11,7 @@ Each item has a status so work can continue across sessions.
 - **Third fix round:** action-plan step 5 (M7, M6), plus GPX dedupe and the split-pace guard.
 - **Fourth fix round:** action-plan step 6 (T6 ESLint, T5 diagnostics log, T7 Mediabunny migration and `maplibre-gl` pin).
 - **Fifth round (walking only):** mixed journeys (run / vehicle) removed; [GPS jump review](#gps-jump-review) with fixes G1–G7; walk records (`.walk.json`, GPX with pause segments, CSV log) and opt-in Google Drive saving.
+- **Sixth round (pocket mode):** T9 for screen-off recording: no UI work while the page is hidden.
 - **How to continue:** pick the next ⬜ item from the [action plan](#action-plan) and change its status here in the same PR as the fix.
 
 ---
@@ -135,7 +136,7 @@ The pipeline test (`src/lib/pipeline.test.ts`) feeds synthetic walks through fil
 | T6 | Lint | There's no ESLint config, although `eslint-disable` comments exist. Add `eslint` with `react-hooks`; it would catch M2, M4 and stale closures. | ✅ `eslint.config.js` (flat config: `@eslint/js`, `typescript-eslint`, `react-hooks` with `rules-of-hooks` and `exhaustive-deps` as errors). `npm run lint` runs in CI before the unit tests. Fixes it found: Activity and Record map draw functions are now `useCallback`s with real dependencies (changing the route colour now redraws), `any` removed from backup parsing, `main.tsx` and `vite.config.ts` (now `vitest/config`'s `defineConfig`). |
 | T7 | Dependencies | `mp4-muxer` is deprecated (migrate to `mediabunny`). Pin `maplibre-gl` to `~5.24` (see M5). | ✅ `videoExport.ts` keeps its own `VideoEncoder` (codec probing, back-pressure, re-encode pass) and muxes through Mediabunny's `EncodedVideoPacketSource` into a fast-start `Mp4OutputFormat`; adds are chained so packets stay in decode order, and a failed pass cancels the output. `maplibre-gl` pinned to `~5.24.1`. |
 | T8 | Platform layer | Platform checks are scattered (`isNative()`, `Capacitor.isNativePlatform()`, `window.Capacitor`). Create one `platform.ts` (saveFile, shareFile, keepAwake, openSettings). `saveBlob` and `keepAwake` are a start. | 🟡 |
-| T9 | Performance | The recorder ticker re-renders the whole Record page 4×/s. `drawLive` re-uploads the full path on every fix. Split `now` into its own store; append to the GeoJSON source in batches. | ⬜ |
+| T9 | Performance | The recorder ticker re-renders the whole Record page 4×/s. `drawLive` re-uploads the full path on every fix. Split `now` into its own store; append to the GeoJSON source in batches. | 🟡 Pocket mode (round 6): while the page is hidden (screen off, app in the background) the recorder keeps filtering, counting and saving the draft, but stops the 250 ms UI clock and doesn't notify listeners; one catch-up render on return. Record and Home stop watching the draft while a walk runs (each 5 s draft save used to re-read the whole track and re-render the page). The live line is re-uploaded only when the track grows, not on every fix; the position dot updates on its own. Still open while the screen is on: `now` in its own store (the visible page still re-renders 4×/s) and incremental GeoJSON appends. |
 | T10 | Tile licensing | Check Esri World Imagery and CARTO terms before any public release. | ⬜ |
 
 ---
@@ -197,7 +198,7 @@ Next suggested order (all ⬜ items above):
 4. ~~Recording UX: GPS-denied card, hold-to-finish, recording pill, route remaining / off-route.~~ Done (Discard Undo toast still partial).
 5. ~~M7 import validation; M6 precaching service worker.~~ Done, plus GPX dedupe and the split-pace guard.
 6. ~~T6 ESLint; T5 diagnostics log; T7 Mediabunny migration.~~ Done, plus the `maplibre-gl` pin.
-7. M5 map tile errors and offline hint; T9 recorder re-render / `drawLive` batching.
+7. M5 map tile errors and offline hint; T9 recorder re-render / `drawLive` batching. T9's screen-off part is done (round 6); the screen-on part is open.
 8. Studio sticky export bar and remaining polish.
 
 ---
@@ -224,9 +225,11 @@ Next suggested order (all ⬜ items above):
 - Round 4: `npm run lint` clean; `npm test` passes (63 tests, including the diagnostics ring buffer and report format); `npm run build` passes. Mediabunny pipeline checked in headless Chromium with the same encoder → muxer code: H.264 (`avc1.42c01f`), 720×1280, 60 frames, exactly 2.0 s, and Mediabunny reads the file back. Settings smoke test on the built app: an unhandled rejection is logged and Copy diagnostics puts the report on the clipboard. The full `npm run e2e` (~1 h video export here) was not re-run.
 - Round 5: `npm run lint` clean; `npm test` passes (76 tests: pipeline sweep, jump/ride/excursion stats, recorder clock lag, walk records, CSV, GPX export, legacy mixed-journey migration, Drive client against a fake Drive). `npm run build` passes. Browser check of the built app with a test Drive client ID and Google sign-in and Drive mocked (headless Chromium): Drive backup uploads the backup JSON and CSV log; "Save to Google Drive" uploads the GPX and `.walk.json`; both files download; re-importing the record finds the existing walk, and after deleting it restores it; a two-segment GPX import restores one pause; the Record screen shows only "Start walk"; no page errors. The full `npm run e2e` was not re-run (the video export takes ~1 h here).
 
+- Round 6: `npm run lint` clean; `npm test` passes (77 tests; new recorder test: 10 minutes of fixes with the page hidden → 0 listener notifications and no UI timer (600 notifications before the change), distance and draft saves carry on, one catch-up on return). `npm run build` passes. Browser check of the built app (`vite preview`, headless Chromium, simulated walk at 30×, page visibility forced to hidden for 4 s): 0 DOM mutations in the stats panel while hidden, the time and distance catch up on return, no page errors. A real-GPS (emulated) walk interrupted by a reload shows the Unfinished-walk card on Record and Home, not during the walk, and Resume works. The full `npm run e2e` was not re-run (the video export takes ~1 h here).
+
 ### Needs a real device
 1. Native share-sheet save of backup, GPX and MP4 on Android and iOS, including the chunked `appendFile` writes on Android.
-2. Android background tracking over 30+ minutes with the screen off (Doze, aggressive vendor ROMs). This may need a battery-optimisation prompt.
+2. Android background tracking over 30+ minutes with the screen off (Doze, aggressive vendor ROMs). This may need a battery-optimisation prompt. Also confirm that the WebView reports `document.visibilityState === 'hidden'` with the screen off (round 6 pocket mode depends on it; if it doesn't, behaviour is as before, not worse), and compare battery drain per hour before and after round 6.
 3. iOS: background-geolocation callbacks reaching WKWebView JS while locked; WebCodecs H.264 encoding in the Capacitor WKWebView; memory during a 1080p export.
 4. MP4 re-encode path on a phone whose hardware encoder overshoots the bitrate. Confirm the output is under 16 MB and posts to WhatsApp Status unchanged.
 5. Wake lock during a long 1080p export.
