@@ -131,4 +131,34 @@ describe('recorder', () => {
     expect(s.distanceM).toBeGreaterThan(150);
     expect(s.startedAt).toBe(T0); // the walk starts at the seed fix, not after it
   });
+
+  it('records with the page hidden without re-rendering, then catches up once', async () => {
+    vi.spyOn(Date, 'now').mockImplementation(() => gps.now); // draft-save throttle on the GPS clock
+    await startWalk();
+    walk(0, 0, 60);
+    const page = { visibilityState: 'hidden' as DocumentVisibilityState };
+    vi.stubGlobal('document', page);
+    const setInterval = vi.spyOn(globalThis, 'setInterval');
+    const renders = vi.fn();
+    const unsubscribe = recorder.subscribe(renders);
+    try {
+      recorder.handleVisibility(); // screen off: the UI clock stops
+      const putDraft = vi.spyOn(db.drafts, 'put');
+      walk(84, 60, 600); // 10 more minutes in the pocket
+      expect(renders).not.toHaveBeenCalled();
+      expect(setInterval).not.toHaveBeenCalled();
+      // Recording itself carries on: stats grow and the draft keeps being saved.
+      expect(recorder.getState().distanceM).toBeGreaterThan(850);
+      expect(putDraft.mock.calls.length).toBeGreaterThanOrEqual(100);
+
+      page.visibilityState = 'visible';
+      recorder.handleVisibility(); // back on screen: one catch-up render, clock restarts
+      expect(renders).toHaveBeenCalledTimes(1);
+      expect(setInterval).toHaveBeenCalledTimes(1);
+      expect(recorder.getState().now).toBe(gps.now);
+    } finally {
+      unsubscribe();
+      vi.unstubAllGlobals();
+    }
+  });
 });

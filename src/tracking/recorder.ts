@@ -10,6 +10,9 @@
  *   stats are recomputed from scratch (with DEM elevation) in activityBuilder.
  * - Screen Wake Lock keeps the browser from sleeping (web GPS stops when the
  *   page is hidden on most mobile browsers; native builds don't need it).
+ * - While the page is hidden (native: screen off, phone in pocket) fixes are
+ *   still filtered, counted and saved, but listeners aren't notified and the
+ *   UI clock stops, so React and the map do no work until the user looks.
  */
 import { useSyncExternalStore } from 'react';
 import { GpsFilter, type RawFix } from '../lib/gpsFilter';
@@ -67,8 +70,14 @@ class Recorder {
 
   getState = () => this.state;
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => this.listeners.delete(fn); };
+  /** A state change happened while the page was hidden and the UI hasn't seen it yet. */
+  private stale = false;
   private set(patch: Partial<RecorderState>) {
     this.state = { ...this.state, ...patch };
+    // Screen off / app in the background: keep recording, but don't re-render the UI
+    // (and redraw the map) on every fix nobody can see. One catch-up on return.
+    if (pageHidden()) { this.stale = true; return; }
+    this.stale = false;
     this.listeners.forEach((l) => l());
   }
 
@@ -254,17 +263,27 @@ class Recorder {
     return d >= 50 ? (pts[pts.length - 1].t - pts[0].t) / 1000 / (d / 1000) : 0;
   }
 
+  /** UI clock (elapsed time, auto-pause chip). Runs only while the page is visible. */
   private startTicker() {
-    if (this.ticker) clearInterval(this.ticker);
-    this.ticker = setInterval(() => {
-      const now = this.provider?.now() ?? Date.now();
-      const s = this.state;
-      // Auto-pause indicator: recording but no meaningful movement for 15 s.
-      const last = s.points[s.points.length - 1];
-      const autoPaused = s.status === 'recording' && !!last && now - last.t > 15_000;
-      this.set({ now, autoPaused });
-    }, 250);
+    this.stopTicker();
+    if (!this.provider || pageHidden()) return;
+    this.tick();
+    this.ticker = setInterval(this.tick, 250);
   }
+
+  private stopTicker() {
+    if (this.ticker) clearInterval(this.ticker);
+    this.ticker = null;
+  }
+
+  private tick = () => {
+    const now = this.provider?.now() ?? Date.now();
+    const s = this.state;
+    // Auto-pause indicator: recording but no meaningful movement for 15 s.
+    const last = s.points[s.points.length - 1];
+    const autoPaused = s.status === 'recording' && !!last && now - last.t > 15_000;
+    this.set({ now, autoPaused });
+  };
 
   /** Stop GPS and cancel any acquire() still in flight. */
   private async stopProvider() {
@@ -273,8 +292,7 @@ class Recorder {
   }
 
   private async teardownProvider() {
-    if (this.ticker) clearInterval(this.ticker);
-    this.ticker = null;
+    this.stopTicker();
     // Detach first so a provider created while we await stop() is never nulled out.
     const p = this.provider;
     this.provider = null;
@@ -315,10 +333,22 @@ class Recorder {
     this.wakeLock = null;
   }
 
-  /** Wake locks are dropped when the page is hidden; re-acquire on return. */
+  /**
+   * Hidden: stop the UI clock (GPS, stats and draft saves carry on in onFix).
+   * Visible: restart it, bring the UI up to date in one render, and re-acquire
+   * the wake lock, which the browser drops while the page is hidden.
+   */
   handleVisibility = () => {
-    if (document.visibilityState === 'visible' && (this.state.status === 'recording' || this.state.status === 'paused')) this.requestWakeLock();
+    if (pageHidden()) { this.stopTicker(); return; }
+    if (this.provider) this.startTicker(); // its first tick also flushes the stale state
+    else if (this.stale) this.set({});
+    if (this.state.status === 'recording' || this.state.status === 'paused') this.requestWakeLock();
   };
+}
+
+/** True while the page can't be seen (screen off, app in the background, other tab). */
+function pageHidden(): boolean {
+  return typeof document !== 'undefined' && document.visibilityState === 'hidden';
 }
 
 export const recorder = new Recorder();
