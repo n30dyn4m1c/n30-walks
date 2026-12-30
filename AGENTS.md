@@ -61,6 +61,7 @@ Data path: provider (`tracking/providers.ts`: Web / Native / Simulated) → `lib
 
 ## Project tracking and docs
 
+- [docs/DECISIONS.md](docs/DECISIONS.md): what Neo has decided. Read it before starting, and add an entry when Neo makes a decision.
 - `docs/REVIEW.md` is the living review/fix tracker (IDs like M5, T9, G1). When you fix a listed item, update its status (✅/🟡/⬜) and the testing notes in the same PR. Pick next work from its "Action plan".
 - Keep README's feature list, file map and Config table accurate when adding modules, settings or env vars. README follows a fixed section order (Features, How it works, Files, Setup, Config, Notes, License, Author); keep it.
 - Walking-only is a product decision: don't reintroduce run/vehicle "mixed journeys". Legacy ones are converted to walks on migration/import.
